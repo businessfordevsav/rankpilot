@@ -1,0 +1,15 @@
+{
+  "name": "rankpilot",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Keyword research, rank tracking and action plans for websites, Google Play and the App Store",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "start": "node src/server.js",
+    "ranks": "node src/cli.js",
+    "doctor": "node src/doctor.js",
+    "test": "node --test test/rankpilot.test.js"
+  },
+  "dependencies": { "cheerio": "^1.0.0", "google-play-scraper": "10.1.4" }
+}
