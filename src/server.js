@@ -4,7 +4,9 @@ import { fileURLToPath } from 'node:url';
 import * as sources from './sources.js';
 import { createEngine } from './engine.js';
 import { createStore } from './store.js';
-import { insights, parseGsc } from './insights.js';
+import { insights, parseGsc, parseVolumes } from './insights.js';
+import { TEMPLATES, cleanSource, callCustom, parseCustom, detect } from './custom.js';
+import { PROVIDERS } from './providers.js';
 import { today } from './engine.js';
 import { runChecks } from './checks.js';
 import { readAnswer } from './ai.js';
@@ -15,8 +17,8 @@ const root = fileURLToPath(new URL('..', import.meta.url));
 export function createServer ({ store, engine }) {
   const FILES = { '/': ['index.html', 'text/html'], '/app.css': ['app.css', 'text/css'], '/app.js': ['app.js', 'text/javascript'], '/geist.woff2': ['geist.woff2', 'font/woff2'] };
   // Search Console rows and page lists stay on the server; the screens get the results.
-  const view = (p) => { const { gsc, seen, ...rest } = p; if (rest.ai) rest.ai = { ...rest.ai, runs: undefined }; return { ...rest, insights: insights(p) }; };
-  const flags = () => { const c = store.config(); return { hasSerper: !!c.serperKey, hasVolume: !!(c.dfsLogin && c.dfsPassword), engines: ['gemini', 'perplexity'].filter((e) => c[e + 'Key']) }; };
+  const view = (p) => { const { gsc, seen, volumes, ...rest } = p; if (rest.ai) rest.ai = { ...rest.ai, runs: undefined }; return { ...rest, insights: insights(p) }; };
+  const flags = () => { const c = store.config(); return { hasRank: !!c.rank, rankName: c.rank?.name || '', hasVolume: !!c.volume, hasLinks: !!c.links, engines: c.engines, sources: { ...store.sources(), templates: TEMPLATES } }; };
   const json = (res, code, data) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(data)); };
   const body = async (req, max) => {
     let s = '';
@@ -56,8 +58,22 @@ export function createServer ({ store, engine }) {
       if (req.method === 'GET' && pathname === '/api/state') return json(res, 200, { projects: store.projects().map(view), ...flags() });
       if (req.method !== 'POST') return json(res, 404, { error: 'Not found' });
       if (!/^application\/json/.test(req.headers['content-type'] || '')) return json(res, 415, { error: 'JSON only' });
-      const b = await body(req, /\/(gsc|links)$/.test(pathname) ? 8e6 : 2e5);
+      const b = await body(req, /\/(gsc|links|volumes)$/.test(pathname) ? 8e6 : 2e5);
       if (pathname === '/api/settings') { store.setKeys(b); return json(res, 200, flags()); }
+      if (pathname === '/api/sources') { if (b.remove) store.dropSource(String(b.remove)); else store.saveSource(b); return json(res, 200, flags()); }
+      if (pathname === '/api/sources/test') {
+        // Tries a source before it is saved, and works out the field names if they were left empty or don't fit.
+        const s = cleanSource(b, store.config().custom.find((x) => x.id === b.id)); const v = { keyword: s.type === 'ai' ? 'What are good habit tracker apps?' : 'habit tracker', keywords: ['habit tracker', 'routine planner'], country: 'us', lang: 'en', page: 1 };
+        const d = await callCustom(s, v); let map = s.map; let out = null; let error = '';
+        const run = (m) => { const r = parseCustom({ ...s, map: m }, d, v); if (s.type === 'results' && !r.results.length) throw new Error('The answer has no results.'); return r; };
+        try { out = run(map); } catch (e) { error = e.message; const guess = detect(s.type, d); if (guess) { try { out = run(guess); map = guess; error = ''; } catch { /* show the first problem */ } } }
+        const preview = !out ? [] : s.type === 'ai' ? [out.text.slice(0, 300)] : s.type === 'volume' ? [...out].slice(0, 5).map(([k, x]) => `${k}: ${x.volume.toLocaleString('en-US')} a month`) : out.results.slice(0, 5).map((r) => `#${r.rank} ${r.title} (${r.domain})`);
+        return json(res, 200, { ok: !!out, error, map, detected: map !== s.map, preview, raw: out ? '' : JSON.stringify(d, null, 1).slice(0, 3000) });
+      }
+      if (pathname === '/api/providers/test') {
+        const x = PROVIDERS.find((q) => q.id === b.id && q.job === b.job); const c = { ...store.config(), country: 'us', lang: 'en' }; if (!x) return json(res, 404, { error: 'Not found' });
+        const me = { id: x.id, name: x.name }; const r = await engine.tryProvider(x.job, { ...c, rank: me, volume: me, links: me }, x.id); return json(res, 200, { message: r });
+      }
       if (pathname === '/api/projects') return json(res, 200, view(store.create(b)));
       const m = pathname.match(/^\/api\/projects\/([\w-]+)\/(\w+)$/);
       if (!m) return json(res, 404, { error: 'Not found' });
@@ -79,8 +95,8 @@ export function createServer ({ store, engine }) {
           return json(res, 200, view(store.update(id, { ai: { runs: [{ date: today(), engine: 'pasted', prompt: String(b.prompt).trim().slice(0, 300), ...readAnswer(p, { text }) }] } })));
         }
         case 'ask': return stream(res, (emit) => exclusive(id, async () => {
-          const engines = ['gemini', 'perplexity'].filter((e) => cfg[e + 'Key']); if (!engines.length) throw new Error('Connect Gemini or Perplexity in Data sources, or paste an answer.');
-          const runs = await engine.askAll(p, cfg, engines, emit); if (runs.length) store.update(id, { ai: { runs } });
+          if (!cfg.engines.length) throw new Error('Connect an AI assistant in Data sources, or paste an answer.');
+          const runs = await engine.askAll(p, cfg, cfg.engines, emit); if (runs.length) store.update(id, { ai: { runs } });
         }));
         case 'ready': return json(res, 200, await engine.readiness(p, cfg));
         case 'markets': {
@@ -100,6 +116,10 @@ export function createServer ({ store, engine }) {
         case 'droplink': return json(res, 200, view(store.update(id, { links: { checks: (p.links?.checks || []).filter((x) => x.url !== b.url) } })));
         case 'prospects': return stream(res, (emit) => exclusive(id, async () => { store.update(id, { links: { prospects: await engine.prospects(p, cfg, emit) } }); }));
         case 'linkgap': return stream(res, (emit) => exclusive(id, async () => { store.update(id, { links: { gap: await engine.backlinkGap(p, cfg, emit) } }); }));
+        case 'volumes': {
+          const rows = parseVolumes(b.csv); if (!rows.length) return json(res, 400, { error: 'No volumes found. The file needs a “Keyword” column and a “Volume” or “Avg. monthly searches” column.' });
+          const n = store.addVolumes(id, rows); return json(res, 200, { ...n, project: view(store.get(id)) });
+        }
         case 'seeds': return json(res, 200, await engine.seeds(p, cfg));
         case 'reviews': return json(res, 200, await engine.reviews(p, cfg, String(b.id || p.target)));
         case 'crawl': return stream(res, (emit) => exclusive(id, async () => { store.update(id, { crawl: await engine.crawlSite(p, cfg, Math.min(Math.max(+b.max || 50, 5), 300), emit) }); }));

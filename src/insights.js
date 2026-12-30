@@ -136,7 +136,7 @@ export function phrases (texts, min = 1, max = 12) {
 /** The short list on the Overview page. */
 export function nextMoves (p, cl, gp, gsc) {
   const m = []; const by = (v) => p.keywords.filter((k) => k.verdict === v).sort((a, b) => (b.opportunity || 0) - (a.opportunity || 0)).slice(0, 3);
-  for (const k of by('Push now')) m.push({ kind: 'Push', term: k.term, text: `You rank #${k.rank}. A few fixes can move this into the top 3.` });
+  for (const k of by('Push now')) m.push({ kind: 'Push', term: k.term, text: k.rank <= 10 ? `You rank #${k.rank}. The top 3 is within reach.` : `You rank #${k.rank}. A push could reach the top 10.` });
   if (gsc) for (const r of gsc.push.slice(0, 3)) m.push({ kind: 'Push', term: norm(r.query), text: `Average position ${r.position.toFixed(1)} in Search Console. Reaching #3 could add about ${r.gain} clicks per export period.` });
   if (gsc) for (const r of gsc.lowCtr.slice(0, 2)) m.push({ kind: 'Rewrite', term: norm(r.query), text: `Seen ${r.impressions} times but only ${(r.ctr * 100).toFixed(1)}% clicked. Rewrite the title and description.` });
   for (const k of by('Easy win')) m.push({ kind: 'Win', term: k.term, text: k.chance != null ? `Your app has a ${k.chance}/100 chance of the top 10 here.` : 'The pages that rank now are beatable.' });
@@ -153,4 +153,16 @@ export function insights (p) {
     ai, aiIdeas: promptIdeas(p), aiBrand: trackedNames(p).own[0], clusters: cl, competitors: competitors(p), gaps: gp, gsc, visibility: visibilityNow(p), series: visibilitySeries(p), moves: nextMoves(p, cl, gp, gsc),
     buckets: { top3: r.filter((k) => k.rank && k.rank <= 3).length, top10: r.filter((k) => k.rank > 3 && k.rank <= 10).length, top50: r.filter((k) => k.rank > 10).length, out: r.filter((k) => !k.rank).length }
   };
+}
+
+/** Reads keyword volumes exported from Keyword Planner, Ahrefs, Semrush, Ubersuggest and similar tools. */
+export function parseVolumes (csv) {
+  const lines = String(csv).replace(/^\ufeff/, '').split(/\r?\n/).filter((l) => l.trim()); const sep = (lines.slice(0, 5).join('').match(/\t/g) || []).length > 3 ? '\t' : (lines.slice(0, 5).join('').match(/;/g) || []).length > (lines.slice(0, 5).join('').match(/,/g) || []).length ? ';' : ',';
+  const split = (l) => { const o = []; let c = ''; let q = false; for (let i = 0; i < l.length; i++) { const x = l[i]; if (q) { if (x === '"') { if (l[i + 1] === '"') { c += x; i++; } else q = false; } else c += x; } else if (x === '"') q = true; else if (x === sep) { o.push(c.trim()); c = ''; } else c += x; } o.push(c.trim()); return o; };
+  const isK = (h) => /^(keyword|keywords|query|search term|term|phrase)$/i.test(h); const isV = (h) => /^(avg\.? monthly searches|average monthly searches|(search |monthly )?volume|searches|monthly searches|search volume.*)$/i.test(h);
+  const at = lines.slice(0, 10).map(split).findIndex((r) => r.some(isK) && r.some(isV)); if (at < 0) return [];
+  const h = split(lines[at]); const k = h.findIndex(isK); const v = h.findIndex(isV); const c = h.findIndex((x) => /^cpc/i.test(x) || /top of page bid \(low/i.test(x));
+  const n = (x) => { const t = String(x || '').replace(/[,\s$€£₹]/g, ''); const m = t.match(/^([\d.]+)([KM]?)(?:[–—-]([\d.]+)([KM]?))?/i); if (!m) return null; const f = (a, u) => parseFloat(a) * ({ k: 1e3, m: 1e6 }[(u || '').toLowerCase()] || 1); return m[3] ? Math.sqrt(f(m[1], m[2]) * f(m[3], m[4])) : f(m[1], m[2]); };
+  const out = new Map(); for (const l of lines.slice(at + 1)) { const r = split(l); const term = norm(r[k]); const vol = n(r[v]); if (term && vol != null) out.set(term, { term, volume: Math.round(vol), cpc: c >= 0 ? n(r[c]) : null }); }
+  return [...out.values()].slice(0, 3000);
 }

@@ -2,6 +2,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { domainOf, norm } from './text.js';
+import { resolve, describe, FIELDS } from './providers.js';
+import { cleanSource } from './custom.js';
+import { volumeScore, opportunity, verdict, intentOf } from './score.js';
 
 export function createStore (dir) {
   fs.mkdirSync(dir, { recursive: true });
@@ -28,8 +31,31 @@ export function createStore (dir) {
   };
   return {
     projects: () => { sync(); return db.projects; }, get, save,
-    config: () => ({ serperKey: db.settings.serperKey || process.env.SERPER_API_KEY || '', dfsLogin: db.settings.dfsLogin || '', dfsPassword: db.settings.dfsPassword || '', geminiKey: db.settings.geminiKey || process.env.GEMINI_API_KEY || '', perplexityKey: db.settings.perplexityKey || process.env.PERPLEXITY_API_KEY || '' }),
-    setKeys (b) { sync(); for (const k of ['serperKey', 'dfsLogin', 'dfsPassword', 'geminiKey', 'perplexityKey']) if (typeof b[k] === 'string') db.settings[k] = b[k].trim(); save(); },
+    config: () => { sync(); return resolve(db.settings); },
+    sources: () => { sync(); return describe(db.settings); },
+    /** Saves keys, model names and the source chosen for each job. An empty string removes a value. */
+    setKeys (b) {
+      sync(); for (const k of FIELDS) if (typeof b[k] === 'string') db.settings[k] = b[k].trim().slice(0, 500);
+      if (b.use) { const u = db.settings.use ||= {}; for (const j of ['rank', 'volume', 'links']) if (typeof b.use[j] === 'string') u[j] = b.use[j]; if (Array.isArray(b.use.aiOff)) u.aiOff = b.use.aiOff.map(String); }
+      save();
+    },
+    saveSource (b) {
+      sync(); const l = db.settings.custom ||= []; const old = l.find((x) => x.id === b.id); const s = cleanSource(b, old);
+      if (old) Object.assign(old, s); else { if (l.length >= 20) throw Object.assign(new Error('You can add up to 20 sources'), { status: 400 }); l.push({ id: randomUUID().slice(0, 8), ...s }); }
+      save(); return old || l.at(-1);
+    },
+    dropSource (id) { sync(); db.settings.custom = (db.settings.custom || []).filter((x) => x.id !== id); save(); },
+    /** Monthly searches from a file: updates known keywords, adds new ones, and is reused in later runs. */
+    addVolumes (id, rows) {
+      const p = get(id); p.volumes ||= {}; let added = 0;
+      for (const r of rows) {
+        p.volumes[r.term] = { volume: r.volume, cpc: r.cpc }; const demand = volumeScore(r.volume); let k = p.keywords.find((x) => x.term === r.term);
+        if (!k) { if (p.keywords.length >= 3000) continue; k = { term: r.term, from: 'file', history: [], verdict: 'Not researched', difficulty: null, rank: null, tracked: false }; p.keywords.push(k); added++; }
+        Object.assign(k, { volume: r.volume, cpc: r.cpc, demand }); k.intent ||= intentOf(k);
+        if (k.verdict !== 'Not researched') { k.opportunity = opportunity(k); if (k.brand) k.opportunity = Math.round(k.opportunity * 0.4); k.verdict = verdict(k); }
+      }
+      save(); return { added, updated: rows.length - added };
+    },
     update (id, b) {
       const p = get(id);
       if (Array.isArray(b.competitors)) {

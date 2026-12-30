@@ -60,7 +60,7 @@ export function aiInsights (p) {
   const { own, rivals } = trackedNames(p); const known = [...own, ...rivals.flatMap((r) => r.names)].map(norm);
   return {
     answers: now.length, share: pct(now), cited: now.filter((r) => r.cited).length,
-    engines: [...new Set(now.map((r) => r.engine))].map((e) => ({ id: e, name: ENGINES[e] || e, share: pct(now.filter((r) => r.engine === e)) })),
+    engines: [...new Set(now.map((r) => r.engine))].map((e) => ({ id: e, name: now.findLast((r) => r.engine === e).name || ENGINES[e] || e, share: pct(now.filter((r) => r.engine === e)) })),
     rivals: tally((r) => r.rivals), others: tally((r) => r.names.filter((n) => !known.includes(norm(n)))).slice(0, 12), sources: tally((r) => r.sources).slice(0, 15),
     series: [...new Set(runs.map((r) => r.date))].sort().slice(-60).map((date) => ({ date, value: pct(runs.filter((r) => r.date === date)) })), latest: now
   };

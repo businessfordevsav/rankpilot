@@ -1,6 +1,6 @@
 {
   "name": "rankpilot",
-  "version": "3.0.0",
+  "version": "3.1.0",
   "private": true,
   "type": "module",
   "description": "Keyword research, rank tracking and action plans for websites, Google Play and the App Store",
@@ -10,7 +10,7 @@
     "ranks": "node src/cli.js",
     "doctor": "node src/doctor.js",
     "mcp": "node src/mcp.js",
-    "test": "node --test test/rankpilot.test.js"
+    "test": "node --test --test-force-exit test/rankpilot.test.js"
   },
   "dependencies": { "cheerio": "^1.0.0", "google-play-scraper": "10.1.4" }
 }

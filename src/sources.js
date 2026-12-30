@@ -3,8 +3,9 @@ import gplay from 'google-play-scraper';
 import * as cheerio from 'cheerio';
 import { domainOf, sameSite } from './text.js';
 import { blocksEverything } from './robots.js';
+import { callCustom, parseCustom, canPage } from './custom.js';
 
-const GAP = { google: 120, play: 220, apple: 3100, serper: 60, site: 120, volume: 5000, backlinks: 300, gemini: 4500, perplexity: 1300 }; // Apple allows about 20 calls a minute
+const GAP = { google: 120, play: 220, apple: 3100, serper: 60, site: 120, volume: 5000, backlinks: 300, gemini: 4500, perplexity: 1300, openai: 1000, claude: 1000, custom: 300 }; // Apple allows about 20 calls a minute
 const TTL = 60 * 60 * 1000;
 const cache = new Map();
 const tails = {};
@@ -89,26 +90,39 @@ export function appleApp (id, { country }) {
   });
 }
 
-/** One page = 10 Google results = 1 Serper credit. */
-export function webSearch (term, { country, lang, serperKey, page = 1 }) {
-  return cached(`ws|${country}|${lang}|${page}|${term}`, 'serper', async () => {
-    let res;
-    try {
-      res = await get('https://google.serper.dev/search', {
-        method: 'POST', headers: { 'X-API-KEY': serperKey, 'content-type': 'application/json' },
-        body: JSON.stringify({ q: term, gl: country, hl: lang, page })
-      });
-    } catch (e) {
-      if (e.status === 401 || e.status === 403) throw new Error('Serper rejected the API key. Check it in Settings.');
-      if (e.status === 400 || e.status === 429) throw new Error('Serper refused the search. Your credits may be used up, or you hit the rate limit.');
-      throw e;
-    }
-    const d = await res.json();
-    return {
-      results: (d.organic || []).map((r, i) => ({ title: r.title || '', url: r.link, domain: domainOf(r.link), snippet: r.snippet || '', rank: (page - 1) * 10 + i + 1 })),
-      questions: (d.peopleAlsoAsk || []).map((x) => x.question),
-      related: (d.relatedSearches || []).map((x) => x.query)
-    };
+const refuse = (name) => (e) => {
+  if (e.status === 401 || e.status === 403) throw new Error(`${name} rejected the key. Check it in Data sources.`);
+  if (e.status === 400 || e.status === 402 || e.status === 429) throw new Error(`${name} refused the search. Your credits may be used up, or you hit its rate limit.`);
+  throw e;
+};
+const shape = (rows, page) => rows.filter((r) => r.url).map((r, i) => ({ title: r.title || '', url: r.url, domain: domainOf(r.url), snippet: r.snippet || '', rank: (page - 1) * 10 + i + 1 }));
+const RANK = {
+  async serper (term, c, page) {
+    const d = await (await get('https://google.serper.dev/search', { method: 'POST', headers: { 'X-API-KEY': c.serperKey, 'content-type': 'application/json' }, body: JSON.stringify({ q: term, gl: c.country, hl: c.lang, page }) }).catch(refuse('Serper'))).json();
+    return { results: shape((d.organic || []).map((r) => ({ title: r.title, url: r.link, snippet: r.snippet })), page), questions: (d.peopleAlsoAsk || []).map((x) => x.question), related: (d.relatedSearches || []).map((x) => x.query) };
+  },
+  async serpapi (term, c, page) {
+    const u = new URL('https://serpapi.com/search.json'); for (const [k, v] of Object.entries({ engine: 'google', q: term, gl: c.country, hl: c.lang, start: (page - 1) * 10, api_key: c.serpapiKey })) u.searchParams.set(k, v);
+    const d = await (await get(u.href).catch(refuse('SerpApi'))).json();
+    if (d.error && !/hasn't returned any results/i.test(d.error)) throw new Error(`SerpApi: ${d.error}`);
+    return { results: shape((d.organic_results || []).map((r) => ({ title: r.title, url: r.link, snippet: r.snippet })), page), questions: (d.related_questions || []).map((x) => x.question).filter(Boolean), related: (d.related_searches || []).map((x) => x.query).filter(Boolean) };
+  },
+  async dataforseo (term, c, page) {
+    // DataForSEO counts depth from the top, so later pages are cut out of a deeper answer.
+    const r = await dfs('serp/google/organic/live/regular', { keyword: term, location_name: regionName(c.country), language_code: c.lang, depth: page * 10 }, c);
+    const all = (r.items || []).filter((x) => x.type === 'organic').sort((a, b) => a.rank_group - b.rank_group);
+    return { results: shape(all.slice((page - 1) * 10, page * 10).map((x) => ({ title: x.title, url: x.url, snippet: x.description })), page), questions: [], related: [] };
+  }
+};
+const regionName = (c) => new Intl.DisplayNames(['en'], { type: 'region' }).of(c.toUpperCase());
+const custom = (c, id) => { const s = (c.custom || []).find((x) => `custom:${x.id}` === id); if (!s) throw new Error('That custom source was removed. Choose another in Data sources.'); return s; };
+/** One page of search results (usually 10) from the source chosen for rankings. */
+export function webSearch (term, { page = 1, ...c }) {
+  const id = c.rank?.id; if (!id) return Promise.reject(new Error('No source for Google rankings is connected. Add one in Data sources.'));
+  return cached(`ws|${id}|${c.country}|${c.lang}|${page}|${term}`, id.startsWith('custom') ? 'custom' : 'serper', async () => {
+    if (!id.startsWith('custom')) return RANK[id](term, c, page);
+    const s = custom(c, id); if (page > 1 && !canPage(s)) return { results: [], questions: [], related: [], per: s.perPage, end: true };
+    const v = { keyword: term, country: c.country, lang: c.lang, page }; return parseCustom(s, await callCustom(s, v), v);
   });
 }
 
@@ -204,25 +218,16 @@ export async function appleReviews (id, c) {
   return [...first, ...more.flatMap((r) => (r.status === 'fulfilled' ? r.value : []))];
 }
 
-/** Google Ads monthly volume through DataForSEO. One paid request covers up to 1,000 keywords. */
-export function searchVolume (terms, { country, lang, dfsLogin, dfsPassword }) {
-  const list = terms.filter((t) => t.length <= 80 && t.split(' ').length <= 10).slice(0, 1000);
-  return cached(`sv|${country}|${lang}|${list.join('|')}`, 'volume', async () => {
-    let d;
-    try {
-      d = await (await get('https://api.dataforseo.com/v3/keywords_data/google_ads/search_volume/live', {
-        method: 'POST', signal: AbortSignal.timeout(60000),
-        headers: { authorization: 'Basic ' + Buffer.from(`${dfsLogin}:${dfsPassword}`).toString('base64'), 'content-type': 'application/json' },
-        body: JSON.stringify([{ keywords: list, location_name: new Intl.DisplayNames(['en'], { type: 'region' }).of(country.toUpperCase()), language_code: lang }])
-      })).json();
-    } catch (e) {
-      if (e.status === 401) throw new Error('DataForSEO rejected the login. Use the API login and password from its dashboard.');
-      if (e.status === 402) throw new Error('Your DataForSEO balance is empty.');
-      throw e;
-    }
-    const task = d.tasks?.[0];
-    if (!task || task.status_code !== 20000) throw new Error(`DataForSEO: ${task?.status_message || d.status_message || 'no answer'}`);
-    return parseVolume(task.result);
+/** Monthly searches from the source chosen for volume. DataForSEO charges once for up to 1,000 keywords. */
+export function searchVolume (terms, c) {
+  const id = c.volume?.id; const list = terms.filter((t) => t.length <= 80 && t.split(' ').length <= 10).slice(0, 1000);
+  return cached(`sv|${id}|${c.country}|${c.lang}|${list.join('|')}`, 'volume', async () => {
+    if (!id?.startsWith('custom')) { const d = await dfs('keywords_data/google_ads/search_volume/live', { keywords: list, location_name: regionName(c.country), language_code: c.lang }, c, true); return parseVolume(d); }
+    const s = custom(c, id); const base = { country: c.country, lang: c.lang };
+    if (/\{keywords\}/.test(s.body)) return parseCustom(s, await callCustom(s, { ...base, keyword: list[0], keywords: list }), { keyword: list[0] });
+    const out = new Map(); let bad = null; let i = 0;
+    await Promise.all([1, 2, 3].map(async () => { while (i < list.length && !(bad && !out.size)) { const keyword = list[i++]; try { for (const [k, v] of parseCustom(s, await callCustom(s, { ...base, keyword }), { keyword })) out.set(k, v); } catch (e) { bad = e; } } }));
+    if (!out.size && bad) throw bad; return out;
   });
 }
 export function parseVolume (result) {
@@ -273,7 +278,7 @@ export function robotsRules (txt) {
   return out;
 }
 
-async function dfs (path, body, c) {
+async function dfs (path, body, c, whole = false) {
   let d;
   try {
     d = await (await get(`https://api.dataforseo.com/v3/${path}`, { method: 'POST', signal: AbortSignal.timeout(60000), headers: { authorization: 'Basic ' + Buffer.from(`${c.dfsLogin}:${c.dfsPassword}`).toString('base64'), 'content-type': 'application/json' }, body: JSON.stringify([body]) })).json();
@@ -283,7 +288,7 @@ async function dfs (path, body, c) {
     throw e;
   }
   const t = d.tasks?.[0]; if (!t || t.status_code !== 20000) throw new Error(`DataForSEO: ${t?.status_message || d.status_message || 'no answer'}`);
-  return t.result?.[0] || {};
+  return whole ? t.result : t.result?.[0] || {};
 }
 /** Sites that link to a domain, strongest first. One paid request. */
 export function referringDomains (domain, c) {
@@ -294,7 +299,7 @@ export function referringDomains (domain, c) {
 }
 
 const explain = (name) => (e) => {
-  if (e.status === 400 || e.status === 401 || e.status === 403) throw new Error(`${name} rejected the request. Check the API key${name === 'Gemini' ? ', and that billing is on, because Google Search grounding needs a paid project' : ''}.`);
+  if ([400, 401, 403, 404].includes(e.status)) throw new Error(`${name} rejected the request. Check the API key and model name${name === 'Gemini' ? ', and that billing is on, because Google Search grounding needs a paid project' : ''}.`);
   if (e.status === 429) throw new Error(`${name} says you reached its limit. Try again later.`);
   throw e;
 };
@@ -305,11 +310,29 @@ export const askAi = {
     return readGemini(d);
   }),
   perplexity: (q, c) => queued('perplexity', async () => {
-    const d = await (await get('https://api.perplexity.ai/chat/completions', { method: 'POST', signal: AbortSignal.timeout(90000), headers: { authorization: `Bearer ${c.perplexityKey}`, 'content-type': 'application/json' }, body: JSON.stringify({ model: 'sonar', messages: [{ role: 'user', content: q }] }) }).catch(explain('Perplexity'))).json();
+    const d = await (await get('https://api.perplexity.ai/chat/completions', { method: 'POST', signal: AbortSignal.timeout(90000), headers: { authorization: `Bearer ${c.perplexityKey}`, 'content-type': 'application/json' }, body: JSON.stringify({ model: c.perplexityModel || 'sonar', messages: [{ role: 'user', content: q }] }) }).catch(explain('Perplexity'))).json();
     const text = d.choices?.[0]?.message?.content; if (!text) throw new Error('Perplexity sent no answer');
     return { text, sources: d.search_results?.map((x) => x.url) || d.citations || [] };
-  })
+  }),
+  openai: (q, c) => queued('openai', async () => readOpenai(await (await get('https://api.openai.com/v1/responses', { method: 'POST', signal: AbortSignal.timeout(120000), headers: { authorization: `Bearer ${c.openaiKey}`, 'content-type': 'application/json' }, body: JSON.stringify({ model: c.openaiModel, tools: [{ type: 'web_search' }], input: q }) }).catch(explain('OpenAI'))).json())),
+  claude: (q, c) => queued('claude', async () => readClaude(await (await get('https://api.anthropic.com/v1/messages', { method: 'POST', signal: AbortSignal.timeout(120000), headers: { 'x-api-key': c.claudeKey, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' }, body: JSON.stringify({ model: c.claudeModel, max_tokens: 2048, tools: [{ type: 'web_search_20250305', name: 'web_search', max_uses: 3 }], messages: [{ role: 'user', content: q }] }) }).catch(explain('Claude'))).json()))
 };
+/** Asks one assistant, built in or custom. */
+export function ask (id, q, c) {
+  if (!id.startsWith('custom')) return askAi[id](q, c);
+  const s = custom(c, id); const v = { keyword: q, country: c.country || 'us', lang: c.lang || 'en' };
+  return queued('custom', async () => parseCustom(s, await callCustom(s, v), v));
+}
+export function readOpenai (d) {
+  const parts = (d.output || []).filter((x) => x.type === 'message').flatMap((x) => x.content || []); const text = parts.map((x) => x.text || '').join('');
+  if (!text) throw new Error('OpenAI sent no answer');
+  return { text, sources: parts.flatMap((x) => x.annotations || []).filter((a) => a.type === 'url_citation').map((a) => a.url) };
+}
+export function readClaude (d) {
+  const parts = (d.content || []).filter((x) => x.type === 'text'); const text = parts.map((x) => x.text).join('');
+  if (!text) throw new Error('Claude sent no answer');
+  return { text, sources: parts.flatMap((x) => x.citations || []).map((x) => x.url).filter(Boolean) };
+}
 export function readGemini (d) {
   const x = d.candidates?.[0]; const text = (x?.content?.parts || []).filter((p) => !p.thought).map((p) => p.text || '').join('');
   if (!text) throw new Error('Gemini sent no answer');

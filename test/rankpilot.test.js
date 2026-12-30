@@ -8,7 +8,7 @@ import fake, { calls } from './fake.js';
 import * as I from '../src/insights.js'; import { parseVolume, robotsRules, crawl, appleReviews, clearCache, APPLE_EMPTY } from '../src/sources.js';
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'rp-'));
-const E = createEngine(fake);
+const E = createEngine(fake); const RANK = { rank: { id: 'serper', name: 'Serper' } };
 const proj = (o) => ({ id: 'x', platform: 'play', target: 'com.me.app', country: 'us', lang: 'en', keywords: [], ...o });
 
 test('text matching handles plurals, punctuation and other scripts', () => {
@@ -43,10 +43,10 @@ test('app plan lists the right fixes', async () => {
 test('web works without a key, and stops paging once the site is found', async () => {
   const p = proj({ platform: 'web', target: 'me.com' });
   const r = await E.research(p, {}, { seeds: ['habit tracker'], limit: 5 });
-  assert.equal(r.keywords[0].difficulty, null); assert.match(r.warnings[0], /Serper/);
-  calls.web = 0; const k = await E.checkRanks(p, { serperKey: 'k' }, ['habit tracker']);
+  assert.equal(r.keywords[0].difficulty, null); assert.match(r.warnings[0], /no source for Google rankings/);
+  calls.web = 0; const k = await E.checkRanks(p, RANK, ['habit tracker']);
   assert.equal(k[0].rank, 14); assert.equal(calls.web, 2);
-  const plan = await E.plan(p, { serperKey: 'k' }, 'habit tracker');
+  const plan = await E.plan(p, RANK, 'habit tracker');
   assert.ok(plan.actions.some((a) => /Create a page/.test(a.title))); assert.ok(plan.gaps.some((g) => g.term === 'habit tracker' || g.term === 'guide'));
   assert.ok((await E.audit(p, {})).checks.some((c) => c.title === 'Sitemap' && !c.ok));
 });
@@ -80,8 +80,8 @@ test('server: end to end, and refuses other origins', async () => {
   const p = await (await post('/api/projects', { platform: 'play', target: 'com.me.app' })).json();
   const out = await (await post(`/api/projects/${p.id}/research`, { seeds: ['habit tracker'], limit: 5 })).text(); assert.match(out, /"type":"done"/);
   await post(`/api/projects/${p.id}/track`, { term: 'habit tracker', tracked: true }); await (await post(`/api/projects/${p.id}/ranks`, {})).text();
-  await post('/api/settings', { serperKey: 'secret' });
-  const st = await (await fetch(u + '/api/state')).text(); assert.ok(!st.includes('secret')); const k = JSON.parse(st).projects[0].keywords.find((x) => x.term === 'habit tracker');
+  await post('/api/settings', { serperKey: 'TOPKEY9' });
+  const st = await (await fetch(u + '/api/state')).text(); assert.ok(!st.includes('TOPKEY9')); const k = JSON.parse(st).projects[0].keywords.find((x) => x.term === 'habit tracker');
   assert.equal(k.rank, 5); assert.equal(k.history.length, 1); s.close();
 });
 
@@ -108,7 +108,7 @@ test('Search Console file: quotes, percentages, comma decimals', () => {
   assert.equal(I.parseGsc('Requêtes;Clics;Impressions;CTR;Position\nabc;1;20;5%;"3,4"')[0].position, 3.4);
 });
 test('real volume replaces the autocomplete estimate', async () => {
-  const r = await E.research(proj(), { dfsLogin: 'a', dfsPassword: 'b' }, { seeds: ['habit tracker'], limit: 5 });
+  const r = await E.research(proj(), { volume: { id: 'dataforseo' }, links: { id: 'dataforseo' } }, { seeds: ['habit tracker'], limit: 5 });
   const k = r.keywords.find((x) => x.term === 'habit tracker'); assert.equal(k.volume, 9000); assert.equal(k.demand, 79);
   const m = parseVolume([{ keyword: 'A b', search_volume: 10, cpc: 1, monthly_searches: [{ year: 2026, month: 11, search_volume: 7 }, { year: 2026, month: 2, search_volume: 3 }] }]); assert.deepEqual(m.get('a b').trend, [3, 7]);
 });
@@ -152,7 +152,7 @@ test('AI answers: mentions, order, citations, other names', () => {
   assert.equal(A.readAnswer(web(), { text: 'Take tiny stepsons along with you today' }).mentioned, false);
 });
 test('AI run keeps good answers when one assistant fails, and shares are per latest answer', async () => {
-  const p = web(); const msgs = []; const runs = await E.askAll(p, {}, ['gemini', 'perplexity'], (x) => x.type === 'warning' && msgs.push(x.message));
+  const p = web(); const msgs = []; const runs = await E.askAll(p, {}, [{ id: 'gemini', name: 'Gemini' }, { id: 'perplexity', name: 'Perplexity' }], (x) => x.type === 'warning' && msgs.push(x.message));
   assert.equal(runs.length, 2); assert.ok(msgs.length >= 1); p.ai.runs = runs; const i = A.aiInsights(p); assert.equal(i.share, 50); assert.equal(i.rivals[0].share, 100);
   const g = readGemini({ candidates: [{ content: { parts: [{ text: 'hmm', thought: true }, { text: 'Hi' }] }, groundingMetadata: { groundingChunks: [{ web: { uri: 'https://vertexaisearch.cloud.google.com/z', title: 'example.com' } }] } }] }); assert.deepEqual(g, { text: 'Hi', sources: ['https://example.com'] });
 });
@@ -167,7 +167,7 @@ test('backlinks: exports from several tools, live link check, prospects, gap', a
   const pg = (h) => parsePage(`<body>${h}</body>`, 'https://list.com/best');
   assert.equal(Lk.checkLink(pg('<a href="https://me.com" rel="nofollow">Me</a>'), 'me.com').state, 'nofollow'); assert.equal(Lk.checkLink(pg('<a href="https://www.me.com/x">Me</a>'), 'me.com').state, 'follow'); assert.equal(Lk.checkLink(pg('We like Tiny Steps'), 'me.com', ['Tiny Steps']).state, 'mention');
   assert.match(Lk.prospect(pg('<a href="https://rival.com">R</a>'), { title: 'Best apps' }, web(), ['Tiny Steps'], ['rival.com']).why, /rival\.com but not you/); assert.equal(Lk.prospect(pg('<a href="https://me.com">M</a> rival'), { title: 'Best' }, web(), [], ['rival.com']), null);
-  assert.deepEqual((await E.backlinkGap(web(), { dfsLogin: 'a', dfsPassword: 'b' })).rows.map((x) => x.domain), ['good.com']);
+  assert.deepEqual((await E.backlinkGap(web(), { volume: { id: 'dataforseo' }, links: { id: 'dataforseo' } })).rows.map((x) => x.domain), ['good.com']);
 });
 test('alerts: drops, gains, new rivals, and no false drop from a shallower check', () => {
   const k = { term: 'x', history: [{ rank: 14, checked: 30 }], top: [{ id: 'a' }, { id: 'b' }, { id: 'c' }] };
@@ -178,11 +178,62 @@ test('alerts: drops, gains, new rivals, and no false drop from a shallower check
 });
 test('markets and brief', async () => {
   const m = await E.markets(proj(), {}, ['us', 'in'], ['habit tracker', 'habit builder']); assert.equal(m.rows.length, 2); assert.equal(m.rows[0].top10, 1); assert.match(m.errors[0], /429/);
-  const b = await E.brief(web({ keywords: [] }), { serperKey: 'k' }, 'habit tracker'); assert.match(b.markdown, /# Content brief: habit tracker/); assert.match(b.markdown, /How long does a habit take/); assert.ok(!/undefined|null|false/.test(b.markdown), b.markdown);
+  const b = await E.brief(web({ keywords: [] }), RANK, 'habit tracker'); assert.match(b.markdown, /# Content brief: habit tracker/); assert.match(b.markdown, /How long does a habit take/); assert.ok(!/undefined|null|false/.test(b.markdown), b.markdown);
   assert.match((await E.brief(web(), {}, 'habit tracker')).notes[0], /without Google results/);
 });
 test('Claude Code connection answers the protocol', async () => {
   const store = createStore(tmp()); store.create({ platform: 'play', target: 'com.me.app', name: 'Tiny' }); const h = createMcp({ store, engine: E }); const call = (name, args) => h({ id: 1, method: 'tools/call', params: { name, arguments: args } });
   assert.equal(await h({ method: 'notifications/initialized' }), null); assert.ok((await h({ id: 1, method: 'initialize', params: {} })).result.capabilities.tools); assert.equal((await h({ id: 2, method: 'tools/list' })).result.tools.length, 7);
   assert.match((await call('get_keyword_plan', { project: 'tiny', keyword: 'habit tracker' })).result.content[0].text, /actions/); assert.ok((await call('get_overview', { project: 'nope' })).result.isError); await call('add_task', { project: 'Tiny', title: 'T' }); assert.equal(store.projects()[0].tasks.length, 1); assert.equal((await call('constructor', {})).error.code, -32602);
+});
+
+import { resolve, describe } from '../src/providers.js'; import * as C from '../src/custom.js'; import { webSearch, searchVolume, ask, readOpenai, readClaude } from '../src/sources.js';
+const local = async (fn, run) => { const s = http.createServer(async (q, r) => { let b = ''; for await (const c of q) b += c; const x = fn(q, b); r.writeHead(x.status || 200, { 'content-type': 'application/json', ...x.headers }); r.end(JSON.stringify(x.body ?? x)); }); await new Promise((ok) => s.listen(0, '127.0.0.1', ok)); try { return await run(`http://127.0.0.1:${s.address().port}`); } finally { s.close(); s.closeAllConnections(); } };
+test('sources: picks per job, falls back to the first ready one, and never shows keys', () => {
+  assert.equal(resolve({}).rank, null); assert.equal(resolve({ serpapiKey: 'x' }).rank.id, 'serpapi');
+  const st = { serperKey: 'S3CRET', dfsLogin: 'me', dfsPassword: 'PASS', geminiKey: 'G3M', openaiKey: 'O', use: { rank: 'dataforseo', aiOff: ['openai'], volume: 'none' }, custom: [{ id: 'c1', name: 'Mine', type: 'ai', key: 'CUST', map: {} }] };
+  const c = resolve(st); assert.equal(c.rank.id, 'dataforseo'); assert.equal(c.volume, null); assert.equal(c.links.id, 'dataforseo'); assert.deepEqual(c.engines.map((e) => e.id), ['gemini', 'custom:c1']);
+  assert.ok(!/S3CRET|PASS|G3M|CUST/.test(JSON.stringify(describe(st)))); assert.equal(describe(st).custom[0].hasKey, true);
+});
+test('custom source: request building, safety rules', () => {
+  const s = { name: 'X', type: 'results', method: 'POST', url: 'https://a.com/s?g={country}&o={offset}', headers: 'X-Key: {key}\nAuthorization: Basic {basic}', body: '{"q":"{keyword}","all":"{keywords}"}', key: 'k:1', perPage: 20, map: {} };
+  const r = C.buildRequest(s, { keyword: 'say "hi" & go', keywords: ['a'], country: 'in', lang: 'en', page: 3 });
+  assert.equal(r.url, 'https://a.com/s?g=in&o=40'); assert.deepEqual(JSON.parse(r.req.body), { q: 'say "hi" & go', all: ['a'] }); assert.equal(r.req.headers['x-key'], 'k:1'); assert.equal(r.req.headers.authorization, 'Basic azox');
+  assert.throws(() => C.cleanSource({ ...s, url: 'http://a.com/{keyword}' }), /https/); assert.throws(() => C.cleanSource({ ...s, body: '{}' }), /\{keyword\}/); assert.ok(C.cleanSource({ ...s, url: 'http://localhost:1/{keyword}' })); assert.equal(C.cleanSource({ ...s, key: '' }, { key: 'old' }).key, 'old');
+});
+test('custom source: every template is valid and reads nested paths', () => {
+  for (const t of C.TEMPLATES) C.cleanSource(t); assert.deepEqual(C.read({ a: [{ b: { c: 1 } }, { b: { c: 2 } }] }, 'a[*].b.c'), [1, 2]); assert.equal(C.read({ a: [{ b: 5 }] }, '$.a[0].b'), 5); assert.equal(C.read({}, 'constructor.name'), undefined);
+});
+test('field detection: results, volume, answers', () => {
+  assert.deepEqual(C.detect('results', { ads: [{ title: 'Ad', link: 'https://ad.com' }], organic_results: [{ position: 1, title: 'A', link: 'https://a.com', snippet: 's' }], related_questions: [{ question: 'Why?' }] }), { list: 'organic_results', title: 'title', url: 'link', snippet: 'snippet', questions: 'related_questions[*].question' });
+  assert.deepEqual(C.detect('volume', { data: [{ keyword: 'x', search_volume: 10, cpc: 1 }] }), { list: 'data', keyword: 'keyword', volume: 'search_volume', cpc: 'cpc' });
+  assert.deepEqual(C.detect('ai', { id: 'chatcmpl-1234567890123456789012345678901234567890', choices: [{ message: { role: 'assistant', content: 'Hello there' } }], citations: ['https://a.com'] }), { text: 'choices[0].message.content', sources: 'citations[*]' });
+});
+test('custom sources work end to end over HTTP, and refuse redirects', async () => {
+  clearCache(); await local((q, b) => (q.url.startsWith('/s') ? { items: q.url.includes('p=2') ? [{ t: 'Two', u: 'https://two.com' }] : [{ t: 'One', u: 'https://www.one.com/x' }] } : q.url.startsWith('/v') ? { volume: q.url.includes('aa') ? '1,200' : 30 } : q.url.startsWith('/r') ? { status: 302, headers: { location: 'https://evil.com' }, body: {} } : { message: { content: `You asked: ${JSON.parse(b).q}` } }), async (u) => {
+    const mk = (id, type, url, map, o) => ({ id, name: id, type, method: 'GET', url: u + url, headers: '', body: '', perPage: 10, map, ...o });
+    const c = { country: 'us', lang: 'en', custom: [mk('s', 'results', '/s?q={keyword}&p={page}', { list: 'items', title: 't', url: 'u' }), mk('v', 'volume', '/v?k={keyword}', { volume: 'volume' }), mk('a', 'ai', '/a', { text: 'message.content' }, { method: 'POST', body: '{"q":"{keyword}"}' }), mk('r', 'results', '/r?q={keyword}', {})] };
+    const rank = (id) => ({ ...c, rank: { id: `custom:${id}` } });
+    assert.deepEqual((await webSearch('x', rank('s'))).results.map((r) => [r.domain, r.rank]), [['one.com', 1]]); assert.equal((await webSearch('x', { ...rank('s'), page: 2 })).results[0].rank, 11);
+    assert.equal((await searchVolume(['aa', 'bb'], { ...c, volume: { id: 'custom:v' } })).get('aa').volume, 1200); assert.equal((await ask('custom:a', 'why "this"?', c)).text, 'You asked: why "this"?');
+    await assert.rejects(webSearch('x', rank('r')), /redirects/); await assert.rejects(webSearch('x', rank('gone')), /was removed/);
+  });
+});
+test('OpenAI and Claude answers', () => {
+  assert.deepEqual(readOpenai({ output: [{ type: 'web_search_call' }, { type: 'message', content: [{ type: 'output_text', text: 'Hi', annotations: [{ type: 'url_citation', url: 'https://a.com' }] }] }] }), { text: 'Hi', sources: ['https://a.com'] });
+  assert.deepEqual(readClaude({ content: [{ type: 'server_tool_use' }, { type: 'text', text: 'Yo', citations: [{ url: 'https://b.com' }] }] }), { text: 'Yo', sources: ['https://b.com'] });
+});
+test('volume files from other tools, and reuse in later runs', async () => {
+  assert.deepEqual(I.parseVolumes('Keyword Stats\nJan 2026\nKeyword\tCurrency\tAvg. monthly searches\tCompetition\nhabit app\tUSD\t5,000\tLow\nhabit list\tUSD\t1K – 10K\tLow\n').map((x) => x.volume), [5000, 3162]);
+  assert.deepEqual(I.parseVolumes('#,Keyword,Volume,KD,CPC\n1,"habit, daily",2.4K,10,$1.50\n')[0], { term: 'habit daily', volume: 2400, cpc: 1.5 }); assert.deepEqual(I.parseVolumes('a,b\n1,2'), []);
+  const s = createStore(tmp()); const p = s.create({ platform: 'play', target: 'com.me.app' }); assert.deepEqual(s.addVolumes(p.id, [{ term: 'habit tracker', volume: 1000, cpc: 1 }]), { added: 1, updated: 0 });
+  const r = await E.research(s.get(p.id), {}, { seeds: ['habit tracker'], limit: 5 }); assert.equal(r.keywords.find((k) => k.term === 'habit tracker').volume, 1000);
+});
+test('source API: add, test with detection, hide key, remove', async () => {
+  const s = createServer({ store: createStore(tmp()), engine: E }); await new Promise((ok) => s.listen(0, '127.0.0.1', ok)); const u = `http://127.0.0.1:${s.address().port}`; const post = async (p, b) => { const r = await fetch(u + p, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(b) }); return { status: r.status, text: await r.text() }; };
+  try { await local((q) => (q.headers['x-k'] === 'TOPSECRET' ? { web: { results: [{ name: 'A', url: 'https://a.com' }] } } : { status: 401, body: {} }), async (h) => {
+    const src = { name: 'Mine', type: 'results', url: `${h}/?q={keyword}`, headers: 'X-K: {key}', key: 'TOPSECRET', map: {} };
+    const t = JSON.parse((await post('/api/sources/test', src)).text); assert.ok(t.ok && t.detected, JSON.stringify(t)); assert.equal(t.map.list, 'web.results');
+    const a = await post('/api/sources', { ...src, map: t.map }); assert.ok(!a.text.includes('TOPSECRET')); const f = JSON.parse(a.text); assert.equal(f.rankName, 'Mine'); assert.equal((await post('/api/sources', { ...src, key: '', url: 'nope {keyword}' })).status, 400);
+    assert.equal(JSON.parse((await post('/api/sources', { remove: f.sources.custom[0].id })).text).hasRank, false); }); } finally { s.close(); s.closeAllConnections(); }
 });

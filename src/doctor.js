@@ -12,8 +12,8 @@ const checks = {
   'Google Play reviews': async () => { const r = await s.playReviews('org.isoron.uhabits', c); return need(r.length, `${r.length} reviews`); },
   'App Store reviews': async () => { const r = await s.appleReviews('310633997', c); return need(r.length, `${r.length} reviews`); },
   'App Store search': async () => { const r = await s.appleSearch('habit tracker', c); return need(r.length, `${r.length} apps, first: ${r[0]?.title}`); },
-  'Google rankings (Serper)': async () => { if (!c.serperKey) return 'skipped, no key saved'; const r = await s.webSearch('habit tracker', c); return need(r.results.length, `${r.results.length} results`); },
-  'Search volume (DataForSEO)': async () => (c.dfsLogin ? 'login saved; not tested here because each request costs money' : 'skipped, no login saved')
+  'Google rankings': async () => { if (!c.rank) return 'skipped, no source connected'; const r = await s.webSearch('habit tracker', c); return need(r.results.length, `${r.results.length} results from ${c.rank.name}`); },
+  'Other sources': async () => { const l = [c.volume, c.links, ...c.engines].filter(Boolean).map((x) => x.name); return l.length ? `${[...new Set(l)].join(', ')} connected. Use Test in Data sources to try them, because each request can cost money` : 'none connected'; }
 };
 for (const [name, fn] of Object.entries(checks)) {
   try { console.log(`OK    ${name}: ${await fn()}`); } catch (e) {

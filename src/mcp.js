@@ -12,8 +12,8 @@ export const TOOLS = [
   { name: 'list_projects', description: 'List RankPilot projects (websites and apps).', inputSchema: { type: 'object', properties: {} } },
   { name: 'get_overview', description: 'Search visibility, next moves, AI answer share, recent changes and open tasks for a project.', inputSchema: S('') },
   { name: 'get_keywords', description: 'Researched keywords with scores, best opportunity first.', inputSchema: S('', { limit: { type: 'number' } }) },
-  { name: 'get_keyword_plan', description: 'Prioritized fixes to rank for one keyword, compared with who ranks now. Reads live pages, and may use one Serper credit for websites.', inputSchema: S('', kw, ['keyword']) },
-  { name: 'get_content_brief', description: 'Markdown writing brief for a website page. May use one Serper credit.', inputSchema: S('', kw, ['keyword']) },
+  { name: 'get_keyword_plan', description: 'Prioritized fixes to rank for one keyword, compared with who ranks now. Reads live pages, and may use one search credit for websites.', inputSchema: S('', kw, ['keyword']) },
+  { name: 'get_content_brief', description: 'Markdown writing brief for a website page. May use one search credit.', inputSchema: S('', kw, ['keyword']) },
   { name: 'get_site_problems', description: 'Problems from the last site audit, with affected pages.', inputSchema: S('') },
   { name: 'add_task', description: 'Add a task to a project.', inputSchema: S('', { title: { type: 'string' }, keyword: { type: 'string' }, how: { type: 'string' }, impact: { type: 'string', enum: ['high', 'medium', 'low'] } }, ['title']) }
 ];

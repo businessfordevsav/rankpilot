@@ -54,7 +54,8 @@ export function createEngine (src) {
     const out = { results: [], questions: [], related: [], rank: null, checked: 0, url: null };
     for (let page = 1; page <= depth; page++) {
       const r = await src.webSearch(term, { ...c, page });
-      out.results.push(...r.results); out.checked = page * 10;
+      if (r.end) break;
+      out.results.push(...r.results); out.checked = page * (r.per || 10);
       if (page === 1) { out.questions = r.questions; out.related = r.related; }
       const hit = p.target && r.results.find((x) => isMine(p, x));
       if (hit) { out.rank = hit.rank; out.url = hit.url; break; }
@@ -96,8 +97,8 @@ export function createEngine (src) {
   async function research (p, cfg, { seeds, limit = 25, deep = false, exact = false }, emit = () => {}) {
     const c = ctx(p, cfg); const warnings = new Set();
     const warn = (m) => { if (!warnings.has(m)) { warnings.add(m); emit({ type: 'warning', message: m }); } };
-    const useSerp = isApp(p) || !!c.serperKey;
-    if (!useSerp) warn('Rankings and difficulty are off because no Serper key is saved. Demand, intent and topics still work.');
+    const useSerp = isApp(p) || !!c.rank;
+    if (!useSerp) warn('Rankings and difficulty are off because no source for Google rankings is connected. Demand, intent and topics still work.');
     let mine = null;
     try { mine = await target(p, c); } catch (e) { warn(`Your ${isApp(p) ? 'app' : 'page'} could not be read: ${e.message}. Relevance was not scored.`); }
 
@@ -131,10 +132,12 @@ export function createEngine (src) {
     const picks = [...found.values()].sort((a, b) => b.weight - a.weight).slice(0, limit);
 
     let vol = null;
-    if (c.dfsLogin && c.dfsPassword) {
+    const own = p.volumes || {}; const left = picks.map((x) => x.term).filter((t) => own[t] == null);
+    if (Object.keys(own).length) vol = new Map(Object.entries(own));
+    if (c.volume && left.length) {
       emit({ type: 'progress', stage: 'Getting search volumes', done: 0, total: 1 });
-      try { vol = await src.searchVolume(picks.map((x) => x.term), c); } catch (e) { warn(`Search volume was not available: ${e.message}`); }
-      if (vol && isApp(p)) warn('Volumes are Google Search numbers. Use them to compare app keywords, not as store search counts.');
+      try { vol = new Map([...(vol || []), ...(await src.searchVolume(left, c))]); } catch (e) { warn(`Search volume was not available: ${e.message}`); }
+      if (vol && isApp(p) && picks.some((x) => vol.has(x.term))) warn('Volumes are Google Search numbers. Use them to compare app keywords, not as store search counts.');
     }
     const out = []; done = 0;
     await pool(picks, 4, async ({ term, from }) => {
@@ -207,12 +210,12 @@ export function createEngine (src) {
     return { pages, failed };
   }
 
-  async function askAll (p, cfg, engines, emit = () => {}) {
+  async function askAll (p, cfg, engines = cfg.engines, emit = () => {}) {
     const prompts = p.ai?.prompts || []; if (!prompts.length) throw new Error('Add at least one question first.');
     const jobs = engines.flatMap((engine) => prompts.map((prompt) => ({ engine, prompt }))); const out = []; let done = 0; const bad = new Map();
     await pool(jobs, 4, async ({ engine, prompt }) => {
-      if (!bad.has(engine)) {
-        try { const r = { date: today(), engine, prompt, ...AI.readAnswer(p, await src.askAi[engine](prompt, cfg)) }; out.push(r); emit({ type: 'answer', run: r }); } catch (e) { emit({ type: 'warning', message: `${prompt} (${AI.ENGINES[engine]}): ${e.message}` }); if (/rejected|limit/.test(e.message)) bad.set(engine, 1); }
+      if (!bad.has(engine.id)) {
+        try { const r = { date: today(), engine: engine.id, name: engine.name, prompt, ...AI.readAnswer(p, await src.ask(engine.id, prompt, ctx(p, cfg))) }; out.push(r); emit({ type: 'answer', run: r }); } catch (e) { emit({ type: 'warning', message: `${prompt} (${engine.name}): ${e.message}` }); if (/rejected|limit|status 4|could not be reached/.test(e.message)) bad.set(engine.id, 1); }
       }
       emit({ type: 'progress', stage: 'Asking assistants', done: ++done, total: jobs.length });
     });
@@ -226,7 +229,7 @@ export function createEngine (src) {
 
   /** Compares the same keywords across countries, to find where the project can grow. */
   async function markets (p, cfg, countries, terms, emit = () => {}) {
-    if (!isApp(p) && !cfg.serperKey) throw new Error('Comparing Google by country needs a Serper key. Add one in Data sources.');
+    if (!isApp(p) && !cfg.rank) throw new Error('Comparing Google by country needs a source for Google rankings. Add one in Data sources.');
     const c = ctx(p, cfg); let mine = null; try { mine = await target(p, c); } catch { /* chance is left empty */ }
     const cells = []; let done = 0; const jobs = countries.flatMap((country) => terms.map((term) => ({ country, term })));
     await pool(jobs, 3, async ({ country, term }) => {
@@ -249,7 +252,7 @@ export function createEngine (src) {
   async function brief (p, cfg, term) {
     if (isApp(p)) throw new Error('Briefs are for website projects.');
     const c = ctx(p, cfg); const notes = []; let r = { results: [], questions: [], related: [] };
-    if (c.serperKey) { try { r = await findRank(p, c, term); } catch (e) { notes.push(e.message); } } else notes.push('Made without Google results. Connect Serper to add competing pages and their topics.');
+    if (c.rank) { try { r = await findRank(p, c, term); } catch (e) { notes.push(e.message); } } else notes.push('Made without Google results. Connect a source for Google rankings to add competing pages and their topics.');
     const rivals = r.results.filter((x) => !isMine(p, x) && !S.isGiant(x.domain)).slice(0, 5);
     const pages = (await Promise.allSettled(rivals.map((x) => src.fetchPage(x.url)))).filter((x) => x.status === 'fulfilled' && x.value.wordCount > 150).map((x) => x.value);
     const asked = new Set(r.questions);
@@ -283,7 +286,7 @@ export function createEngine (src) {
   }
   /** Finds pages that could link to you: lists and comparisons in your topic. */
   async function prospects (p, cfg, emit = () => {}) {
-    const c = ctx(p, cfg); if (!c.serperKey) throw new Error('Finding link opportunities needs a Serper key. Add one in Data sources.');
+    const c = ctx(p, cfg); if (!c.rank) throw new Error('Finding link opportunities needs a source for Google rankings. Add one in Data sources.');
     if (!p.target) throw new Error('Add your site to this project first.');
     const rivals = p.competitors || []; const top = clusters(p).slice(0, 3).map((x) => x.name);
     const qs = [...rivals.slice(0, 3).map((r) => `${r.split('.')[0]} alternatives`), ...top.flatMap((t) => [`best ${t.replace(/^best /, '')}`, `${t} list`]), `"${brands(p)[0]}" -site:${domainOf(p.target)}`].slice(0, 8);
@@ -295,7 +298,7 @@ export function createEngine (src) {
     return { date: today(), read: list.length, rows: out.sort((a, b) => b.score - a.score).slice(0, 60) };
   }
   async function backlinkGap (p, cfg, emit = () => {}) {
-    if (!cfg.dfsLogin || !cfg.dfsPassword) throw new Error('The link gap needs a DataForSEO login. Add one in Data sources.');
+    if (!cfg.links) throw new Error('The link gap needs a DataForSEO login. Add one in Data sources.');
     if (!p.target) throw new Error('Add your site to this project first.');
     const rivals = (p.competitors || []).slice(0, 3); if (!rivals.length) throw new Error('Follow at least one competitor first.');
     const got = []; let done = 0;
@@ -304,6 +307,13 @@ export function createEngine (src) {
     return { date: today(), totals: got.map((x) => ({ id: x.id, total: x.total })), mine: me.rows.slice(0, 200), rows: L.linkGap(me.rows, them) };
   }
 
+  /** A small live request that proves a built-in source works. */
+  async function tryProvider (job, c, id) {
+    if (job === 'rank') { const r = await src.webSearch('habit tracker', c); if (!r.results.length) throw new Error('It answered, but with no results.'); return `Works. First result: ${r.results[0].title} (${r.results[0].domain})`; }
+    if (job === 'volume') { const v = (await src.searchVolume(['habit tracker'], c)).get('habit tracker'); if (!v) throw new Error('It answered, but with no volume.'); return `Works. “habit tracker” has ${v.volume?.toLocaleString('en-US') ?? 'no recorded'} searches a month.`; }
+    if (job === 'links') return `Works. ${(await src.referringDomains('example.com', c)).total.toLocaleString('en-US')} sites link to example.com.`;
+    const a = await src.ask(id, 'Name one habit tracker app in one short sentence.', c); return `Works. It answered: ${a.text.slice(0, 160)}`;
+  }
   async function reviews (p, cfg, id) {
     if (!id) throw new Error('Add your app to this project first.');
     const c = ctx(p, cfg);
@@ -314,7 +324,7 @@ export function createEngine (src) {
   async function checkRanks (p, cfg, terms, emit = () => {}) {
     const c = ctx(p, cfg); const out = []; let done = 0;
     if (!p.target) throw new Error('Add your site or app to this project first.');
-    if (!isApp(p) && !c.serperKey) throw new Error('Google rank tracking needs a Serper key. Add one in Settings.');
+    if (!isApp(p) && !c.rank) throw new Error('Google rank tracking needs a source for Google rankings. Add one in Data sources.');
     await pool(terms, 2, async (term) => {
       let r;
       try { const x = await findRank(p, c, term, 3); r = { term, date: today(), rank: x.rank, checked: x.checked, top: hits(p, x.apps || x.results) }; } catch (e) { r = { term, error: e.message }; }
@@ -335,15 +345,15 @@ export function createEngine (src) {
       return { ...P.asoPlan({ keyword: term, target: mine, top, rank: r.rank, checked: r.checked, platform: p.platform }), warnings };
     }
     let r = { results: [], questions: [], rank: null, checked: 0 }; let pages = [];
-    if (c.serperKey) {
+    if (c.rank) {
       try { r = await findRank(p, c, term); } catch (e) { warnings.push(e.message); }
       if (r.url && mine) { try { mine = await src.fetchPage(r.url); } catch { /* keep the main page */ } }
       const rivals = r.results.filter((x) => !isMine(p, x) && !S.isGiant(x.domain)).slice(0, 4);
       const got = await Promise.allSettled(rivals.map((x) => src.fetchPage(x.url)));
       pages = got.filter((g) => g.status === 'fulfilled' && g.value.wordCount > 80).map((g) => g.value);
       if (rivals.length && pages.length < 2) warnings.push('Fewer than two competing pages could be read, so missing topics are not shown.');
-    } else warnings.push('Add a Serper key in Settings to compare your page with the pages that rank now.');
-    return { ...P.seoPlan({ keyword: term, target: mine, results: r.results, pages, questions: r.questions, rank: r.rank, checked: r.checked, ownDomain: p.target, rankingUrl: r.url, hasSerp: !!c.serperKey }), page: mine?.url, warnings };
+    } else warnings.push('Connect a source for Google rankings to compare your page with the pages that rank now.');
+    return { ...P.seoPlan({ keyword: term, target: mine, results: r.results, pages, questions: r.questions, rank: r.rank, checked: r.checked, ownDomain: p.target, rankingUrl: r.url, hasSerp: !!c.rank }), page: mine?.url, warnings };
   }
 
   async function audit (p, cfg) {
@@ -353,5 +363,5 @@ export function createEngine (src) {
     if (isApp(p)) return { ...P.appAudit(t, p.platform, best), title: t.title, url: t.url };
     return { ...P.siteAudit(t, await src.fetchSiteFiles(p.target)), title: t.title, url: t.url };
   }
-  return { research, checkRanks, plan, audit, seeds, crawlSite, contentGap, reviews, watch, askAll, readiness, markets, brief, checkLinks, prospects, backlinkGap, target: (p, cfg) => target(p, ctx(p, cfg)) };
+  return { research, checkRanks, plan, audit, seeds, crawlSite, contentGap, reviews, watch, askAll, readiness, markets, brief, checkLinks, prospects, backlinkGap, tryProvider, target: (p, cfg) => target(p, ctx(p, cfg)) };
 }
