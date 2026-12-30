@@ -1,22 +1,12 @@
-<div align="center">
+![RankPilot: know which keywords you can win](docs/banner.png)
 
-# RankPilot
+<p align="center">
+<a href="#quick-start"><b>Quick start</b></a> &nbsp;·&nbsp; <a href="#what-it-does"><b>What it does</b></a> &nbsp;·&nbsp; <a href="#what-works-where"><b>What works where</b></a> &nbsp;·&nbsp; <a href="#how-scoring-works"><b>Scoring</b></a> &nbsp;·&nbsp; <a href="#limits"><b>Limits</b></a>
+</p>
 
-**Find keywords you can win, see who ranks now, and get a clear list of what to change.**
+RankPilot finds the searches your website or app can realistically rank for, shows who holds those spots today, and turns the gap into a task list. It also checks whether AI assistants recommend you, and tells you whether each fix worked.
 
-SEO for websites and ASO for Google Play and the App Store, in one app that runs on your computer.
-
-![Node.js 20+](https://img.shields.io/badge/node-20%2B-0a6b45)
-![Platforms](https://img.shields.io/badge/platforms-Web%20%7C%20Google%20Play%20%7C%20App%20Store-0a6b45)
-![Runs locally](https://img.shields.io/badge/runs-locally-0a6b45)
-
-[Quick start](#quick-start) · [Features](#features) · [Data sources](#data-sources) · [How scoring works](#how-scoring-works) · [Limits](#limits)
-
-</div>
-
-![RankPilot overview with next actions, rank distribution and visibility over time](docs/overview.png)
-
-<sub>Screenshots use made-up apps and numbers.</sub>
+It runs on your computer. Android and iPhone apps need no API key, and much of the website toolkit doesn't either.
 
 ## Quick start
 
@@ -29,71 +19,110 @@ npm install
 npm start
 ```
 
-Open **http://localhost:4321**, select **Add project**, and enter a website, Play Store link or App Store link.
+Open **http://localhost:4321** and add a website, Play Store link or App Store link. RankPilot reads it and suggests your first keywords.
 
-To check that every live data source answers from your network, run `npm run doctor`.
+## What it does
 
-## Features
+### See where you stand
 
-| | What you get | Website | Android | iPhone |
-|---|---|:---:|:---:|:---:|
-| **Keywords** | Related searches with demand, difficulty, relevance and an opportunity score | ✅ | ✅ | ✅ |
-| **Keyword plan** | Who ranks now, words they use that you don't, and fixes in priority order | ✅ | ✅ | ✅ |
-| **Topics** | Keywords grouped by the page or theme that can rank for them | ✅ | ✅ | ✅ |
-| **Competitors** | Share of market and keyword gaps, plus content gaps for websites | ✅ | ✅ | ✅ |
-| **Rank tracker** | Rank history, visibility trend and optional daily checks | 🔑 | ✅ | ✅ |
-| **Optimizer** | Live keyword coverage while you write titles and descriptions | ✅ | ✅ | ✅ |
-| **Site audit** | Crawl of up to 300 pages for broken, thin, duplicate, slow or hidden pages | ✅ | – | – |
-| **Search Console** | Quick wins from your exported clicks and positions | ✅ | – | – |
-| **Listing check** | Store listing score with fixes | – | ✅ | ✅ |
-| **Reviews** | Common complaints and the words happy users repeat | – | ✅ | ⚠️ |
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/overview-dark.png">
+  <img src="docs/overview.png" alt="Overview with search visibility, next actions and an opportunity map">
+</picture>
 
-🔑 Needs a Serper key. Without one, websites also have no rank, difficulty, market share or keyword gap.<br>
-⚠️ Depends on Apple's review feed, which often returns nothing.
+The overview shows your search visibility over time, your next best moves, and a map of every keyword by demand and chance. Print it as a one-page report for a client or teammate.
 
-<details>
-<summary><b>More screenshots</b></summary>
+### Find keywords worth the effort
 
-**Keywords**
+![Keyword table with opportunity, demand, difficulty, chance, relevance and rank](docs/keywords.png)
 
-![Keyword table with opportunity, demand, difficulty, chance, rank and advice](docs/keywords.png)
+Start from a few words or paste your own list. Every keyword gets an opportunity score and plain advice: *Push now*, *Easy win*, *Long game*. Related keywords are grouped into topics, so you know which ones belong on the same page.
 
-**Competitors**
+### Get a plan for each one
 
-![Share of market table comparing apps](docs/competitors.png)
+![Keyword plan with prioritized fixes](docs/plan.png)
 
-**Optimizer**
+Open a keyword to see what to change, why it matters and how to do it, based on the pages or apps that rank now.
 
-![Listing editor beside a live keyword coverage table](docs/optimizer.png)
+### Check that it worked
 
-</details>
+![Task list showing rank before and after each finished fix](docs/tasks.png)
 
-## Data sources
+Send any fix to your tasks. RankPilot records your rank when you finish it and compares it with later checks.
 
-App projects work without any key. Website projects do too, apart from the features marked 🔑.
+### Get recommended by AI assistants
 
-| Source | Used for | Cost |
+![AI answers page showing how often assistants mention you, who else they name, and their sources](docs/ai-answers.png)
+
+Ask Gemini and Perplexity your customers' questions, or paste an answer from any assistant without a key. See how often you're mentioned, who gets recommended instead, and which sites the answers rely on. A readiness check finds what stops assistants from reading or understanding you.
+
+### Earn the right backlinks
+
+![Backlinks page with outreach opportunities and a live link checker](docs/backlinks.png)
+
+Find lists that name your competitors but not you, check that promised links are live, and compare who links to them with who links to you.
+
+### And the rest
+
+- **Markets:** compare the same keywords in up to 15 countries before you translate or advertise.
+- **Writing briefs:** a ready-to-use outline for any keyword, with questions, topics and internal links.
+- **Change alerts:** rank drops, new rivals in the top 3, and competitors who rewrite their listing.
+
+- **Competitors:** who takes the clicks in your market, and the keywords and topics they cover that you don't.
+- **Optimizer:** write a title or description and watch keyword coverage change as you type.
+- **Site audit:** crawls up to 300 pages for broken, thin, duplicate, slow or hidden pages.
+- **Search Console import:** finds searches where you're close to the top, or seen but not clicked.
+- **Reviews:** groups common complaints about your app or a competitor's, and the words happy users repeat.
+
+<sub>Screenshots use made-up apps and numbers.</sub>
+
+## What works where
+
+| | Website | Android | iPhone |
+|---|:---:|:---:|:---:|
+| Keyword ideas, demand, topics, optimizer, tasks | ✅ | ✅ | ✅ |
+| Rank, difficulty, market share, keyword gaps | 🔑 | ✅ | ✅ |
+| Markets | 🔑 | ✅ | ✅ |
+| AI readiness, pasted AI answers | ✅ | ✅ | ✅ |
+| Site audit, content gaps, writing briefs, Search Console | ✅ | – | – |
+| Backlink import and link checker | ✅ | – | – |
+| Listing check | – | ✅ | ✅ |
+| Reviews | – | ✅ | ⚠️ |
+
+🔑 Needs a [Serper](https://serper.dev) key, which includes free searches at sign-up.<br>
+⚠️ Apple's review feed often returns nothing. RankPilot says so when that happens.
+
+### Optional data sources
+
+| Source | Adds | Cost |
 |---|---|---|
-| Google autocomplete, Google Play, App Store search | Keyword ideas, demand, app ranks | Free, no key |
-| Google Search Console export (`Queries.csv`) | Real clicks and positions for your site | Free, no key |
-| [Serper](https://serper.dev) (optional) | Google rankings, difficulty and website competitors | Free searches at sign-up, then paid |
-| [DataForSEO](https://dataforseo.com) (optional) | Monthly Google search volume and CPC | Paid, one request per research run |
+| [Serper](https://serper.dev) | Google rankings, competitors, link opportunities | Free searches at sign-up, then prepaid |
+| [DataForSEO](https://dataforseo.com) | Search volume, CPC, backlink comparison | Prepaid, charged per request |
+| [Gemini](https://aistudio.google.com/apikey) | Automatic AI answer checks | Needs a project with billing on |
+| [Perplexity](https://www.perplexity.ai/account/api) | Automatic AI answer checks | Paid per question |
 
-Add keys under **Data sources** in the app. You can also set `SERPER_API_KEY` as an environment variable.
+Add keys under **Data sources** in the app.
+
+## Use it from Claude Code
+
+RankPilot includes an MCP server, so an AI coding assistant can read your keywords, plans and site problems, then fix them in your code.
+
+```bash
+claude mcp add rankpilot -- node /path/to/rankpilot/src/mcp.js
+```
+
+Then ask something like: *“Use RankPilot to find the high-impact problems on my site and fix them in this repo.”* The assistant can read your projects and add tasks. It can't delete anything or see your keys.
 
 ## Commands
 
-| Command | What it does |
+| | |
 |---|---|
-| `npm start` | Starts the app on port 4321 |
-| `PORT=4400 npm start` | Uses another port |
-| `npm run doctor` | Tests each live data source |
-| `npm run ranks` | Checks every tracked keyword once |
-| `npm test` | Runs the automated tests |
+| `npm start` | Start the app. Use `PORT=4400 npm start` for another port. |
+| `npm run doctor` | Check that every live data source answers |
+| `npm run ranks` | Check all tracked keywords once |
+| `npm test` | Run the tests |
 
-### Daily rank checks
-
-Turn on **Check daily while RankPilot is open** in the Rank tracker. To check when the app is closed, add this to `crontab -e` with your own paths:
+To check ranks daily while the app is closed, add this to `crontab -e` with your own paths:
 
 ```cron
 0 9 * * * cd /path/to/rankpilot && /path/to/npm run ranks
@@ -101,7 +130,11 @@ Turn on **Check daily while RankPilot is open** in the Rank tracker. To check wh
 
 ## How scoring works
 
-Scores run from 0 to 100 and are estimates. The formulas are in [`src/score.js`](src/score.js).
+Scores run from 0 to 100 and are estimates. You can tune the formulas in [`src/score.js`](src/score.js).
+
+<details>
+<summary><b>See what goes into each score</b></summary>
+<br>
 
 | Score | Based on |
 |---|---|
@@ -115,37 +148,42 @@ Scores run from 0 to 100 and are estimates. The formulas are in [`src/score.js`]
 
 Keywords form a topic when they share at least 3 of the top 10 results on the web, or 5 for apps. Without ranking data, they are grouped by wording.
 
+</details>
+
 ## Limits
 
 - **No ranking guarantee.** RankPilot shows where you have a realistic chance and what to change.
-- **No backlink data.** Website difficulty doesn't include links to the ranking pages.
+- **Difficulty leaves out backlinks.** Compare link profiles in the Backlinks section instead.
+- **AI answers vary.** The same question can get a different answer each time, so follow the trend. Results from an API can also differ from the assistant's own app.
 - **Unofficial sources.** Google Play and autocomplete data come from public pages, which can change or block frequent requests. Use licensed data if you offer this as a service.
-- **iPhone data is approximate.** Demand uses Google searches as a stand-in, and rank order comes from Apple's search API, which can differ from the App Store app.
-- **No JavaScript in the crawler.** It reads the HTML your server sends.
+- **iPhone data is approximate.** Demand uses Google searches as a stand-in, and rank order can differ from the App Store app.
+- **The crawler doesn't run JavaScript.** It reads the HTML your server sends.
 
-## Privacy and security
+## Your data
 
-- Projects, history and keys are stored in `data/rankpilot.json` on your computer. Git ignores the `data` folder.
-- Keys are saved as plain text in that file, so don't share it.
-- Keywords and app or site addresses are sent to the data sources above to look them up.
-- The server only accepts connections from your own computer. It has no login, so don't put it on a public server as it is.
+Projects, history and keys stay in `data/rankpilot.json` on your computer, and Git ignores that folder. Keys are saved as plain text, so don't share the file. Keywords, questions and site or app addresses are sent to the data sources above to look them up.
 
-## Project structure
+The server only accepts connections from your own computer and has no login, so don't put it on a public server as it is.
+
+## For developers
+
+Plain Node.js, HTML, CSS and JavaScript, with two dependencies and no build step.
 
 ```text
-public/            The app's screens (plain HTML, CSS and JavaScript)
+public/          Screens
 src/
-  server.js        Local web server and API
-  engine.js        Research, rank checks, audits and comparisons
-  sources.js       All network requests, with rate limits and caching
-  score.js         Scoring formulas
-  insights.js      Topics, competitors, gaps and Search Console analysis
-  plan.js          Fixes and audit rules
-  store.js         Saves projects to disk
-  text.js          Text matching for any language
-  cli.js           npm run ranks
-  doctor.js        npm run doctor
-test/              Automated tests with sample data
+  sources.js     All network requests, with rate limits and caching
+  engine.js      Research, rank checks, audits and comparisons
+  score.js       Scoring formulas
+  insights.js    Topics, competitors, gaps and Search Console analysis
+  plan.js        Fixes and audit rules
+  ai.js          AI answer analysis and readiness checks
+  links.js       Backlink analysis
+  checks.js      Daily rank and competitor checks
+  mcp.js         Connection for Claude Code and other assistants
+  server.js      Local server and API
+  store.js       Saves projects to disk
+test/            Tests with sample data
 ```
 
-There is no build step. Change a file in `public/` and refresh the page, or restart the app after changing `src/`.
+The interface uses [Geist](https://github.com/vercel/geist-font), under the SIL Open Font License.

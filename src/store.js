@@ -28,8 +28,8 @@ export function createStore (dir) {
   };
   return {
     projects: () => { sync(); return db.projects; }, get, save,
-    config: () => ({ serperKey: db.settings.serperKey || process.env.SERPER_API_KEY || '', dfsLogin: db.settings.dfsLogin || '', dfsPassword: db.settings.dfsPassword || '' }),
-    setKeys (b) { sync(); for (const k of ['serperKey', 'dfsLogin', 'dfsPassword']) if (typeof b[k] === 'string') db.settings[k] = b[k].trim(); save(); },
+    config: () => ({ serperKey: db.settings.serperKey || process.env.SERPER_API_KEY || '', dfsLogin: db.settings.dfsLogin || '', dfsPassword: db.settings.dfsPassword || '', geminiKey: db.settings.geminiKey || process.env.GEMINI_API_KEY || '', perplexityKey: db.settings.perplexityKey || process.env.PERPLEXITY_API_KEY || '' }),
+    setKeys (b) { sync(); for (const k of ['serperKey', 'dfsLogin', 'dfsPassword', 'geminiKey', 'perplexityKey']) if (typeof b[k] === 'string') db.settings[k] = b[k].trim(); save(); },
     update (id, b) {
       const p = get(id);
       if (Array.isArray(b.competitors)) {
@@ -42,6 +42,14 @@ export function createStore (dir) {
       if (b.gsc !== undefined) p.gsc = b.gsc;
       if (b.crawl) p.crawl = b.crawl;
       if (b.autoRun) p.autoRun = b.autoRun;
+      if (b.markets) p.markets = b.markets;
+      if (b.links) p.links = { ...p.links, ...b.links };
+      if (b.ai) {
+        p.ai ||= { prompts: [], runs: [] };
+        if (typeof b.ai.brand === 'string') p.ai.brand = b.ai.brand.trim().slice(0, 80);
+        if (Array.isArray(b.ai.prompts)) p.ai.prompts = [...new Set(b.ai.prompts.map((x) => String(x).trim().slice(0, 300)).filter(Boolean))].slice(0, 25);
+        if (b.ai.runs) p.ai.runs = [...p.ai.runs, ...b.ai.runs].slice(-600);
+      }
       save(); return p;
     },
     create (b) {
@@ -73,13 +81,56 @@ export function createStore (dir) {
       }
       save();
     },
+    /** Compares competitors' listings with the last saved copy and records what changed. */
+    addSnapshots (id, pages, date) {
+      const p = get(id); p.seen ||= {};
+      for (const x of pages) {
+        const old = p.seen[x.id]; const name = x.title || x.id;
+        if (old) {
+          const web = p.platform === 'web'; const said = (what, a, b) => event(p, { date, type: 'rival', id: x.id, text: `${name} changed its ${what}`, from: String(a).slice(0, 200), to: String(b).slice(0, 200) });
+          if (old.title !== x.title) said(web ? 'home page title' : 'title', old.title, x.title);
+          if (old.summary !== x.summary) said(web ? 'meta description' : 'short description', old.summary, x.summary);
+          if (old.extra !== x.extra) said(web ? 'main heading' : 'number of screenshots', old.extra, x.extra);
+          if (x.body != null && old.body != null && Math.abs(old.body - x.body) > Math.max(15, old.body * 0.1)) said('description', `${old.body} words`, `${x.body} words`);
+        }
+        p.seen[x.id] = x;
+      }
+      save();
+    },
+    /** Tasks keep the rank from the day they were finished, so the effect of a fix can be seen later. */
+    task (id, b) {
+      const p = get(id); p.tasks ||= []; const rank = (term) => p.keywords.find((k) => k.term === term)?.rank ?? null; const cut = (x, n) => String(x || '').slice(0, n);
+      if (b.add) {
+        const t = { id: randomUUID(), term: cut(b.add.term, 200), title: cut(b.add.title, 300), how: cut(b.add.how, 1000), impact: ['high', 'medium', 'low'].includes(b.add.impact) ? b.add.impact : 'medium', added: b.date, done: null };
+        if (!t.title) throw Object.assign(new Error('Enter a task'), { status: 400 });
+        if (!p.tasks.some((x) => !x.done && x.term === t.term && x.title === t.title)) p.tasks.unshift(t);
+      } else if (b.remove) p.tasks = p.tasks.filter((x) => x.id !== b.id);
+      else { const t = p.tasks.find((x) => x.id === b.id); if (t) { t.done = b.done ? b.date : null; t.rankBefore = b.done ? rank(t.term) : undefined; } }
+      save(); return p;
+    },
     removeKeywords (id, terms) { const p = get(id); const s = new Set(terms); p.keywords = p.keywords.filter((k) => !s.has(k.term)); save(); },
     addRanks (id, list) {
       const p = get(id);
-      for (const r of list) if (!r.error) { addPoint(p, r.term, r); const k = p.keywords.find((x) => x.term === r.term); if (k) { k.rank = r.rank; k.checked = r.checked; } }
+      for (const r of list) {
+        if (r.error) continue;
+        const k = p.keywords.find((x) => x.term === r.term); if (!k) continue;
+        for (const e of rankEvents(k, r)) event(p, e);
+        addPoint(p, r.term, r); k.rank = r.rank; k.checked = r.checked; if (r.top?.length) k.top = r.top;
+      }
       save();
     }
   };
+}
+function event (p, e) { p.events = [e, ...(p.events || [])].slice(0, 200); }
+export function rankEvents (k, r) {
+  const out = []; const last = k.history?.at(-1); if (!last) return out;
+  const add = (type, text) => out.push({ date: r.date, type, term: k.term, text }); const a = last.rank; const b = r.rank;
+  // A shallower check can miss a rank that a deeper one found, so it is not a drop.
+  if (a && !b && r.checked >= Math.min(a, last.checked)) add('down', `Dropped out of the top ${r.checked}. It was #${a}.`);
+  else if (!a && b) add('up', `Now ranks #${b}.`);
+  else if (a && b && (Math.abs(a - b) >= 3 || (a > 3) !== (b > 3) || (a > 10) !== (b > 10))) add(b < a ? 'up' : 'down', `Moved from #${a} to #${b}.`);
+  if (k.top?.length >= 3 && r.top?.length >= 3) for (const t of r.top.slice(0, 3)) if (t.id && t.title && !k.top.some((x) => x.id === t.id)) add('new', `${t.title} (${t.id}) is new in the top 3.`);
+  return out;
 }
 function addPoint (p, term, { date, rank, checked }) {
   const k = p.keywords.find((x) => x.term === term); if (!k) return;

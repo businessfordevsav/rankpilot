@@ -1,7 +1,9 @@
 import { norm, sameSite, words, coverage, hasPhrase, domainOf } from './text.js';
 import * as S from './score.js';
 import * as P from './plan.js';
-import { phrases, reviewInsights } from './insights.js';
+import { phrases, reviewInsights, clusters } from './insights.js';
+import * as AI from './ai.js';
+import * as L from './links.js';
 
 const WEB_MODS = ['how to', 'what is', 'best', 'free', 'alternative to'];
 const TAIL_MODS = ['vs', 'for', 'without', 'online', 'near me'];
@@ -85,7 +87,7 @@ export function createEngine (src) {
       } else k.relevance = null;
       if (k.volume != null) k.demand = S.volumeScore(k.volume);
       k.opportunity = S.opportunity(k); if (k.brand && k.opportunity != null) k.opportunity = Math.round(k.opportunity * 0.4);
-      k.intent = S.intentOf(k);
+      k.intent = S.intentOf(k); if (!isApp(p)) k.aiRisk = AI.aiRisk(k);
       k.verdict = k.demand == null ? 'Incomplete' : S.verdict(k); k.updated = today();
     }
     return list;
@@ -195,6 +197,113 @@ export function createEngine (src) {
       phrases: phrases(them.pages.map((x) => `${x.title}. ${x.h1.join('. ')}. ${x.headings.join('. ')}`), 2, 60).filter((x) => !hasPhrase(mine, x.term) && !norm(x.term).replace(/ /g, '').includes(brand)).slice(0, 20) };
   }
 
+  const brands = (p) => AI.trackedNames(p).own;
+  /** A small picture of each followed competitor's listing or home page, to spot changes later. */
+  async function watch (p, cfg) {
+    const c = ctx(p, cfg); const pages = []; const failed = [];
+    await pool(p.competitors || [], 2, async (id) => {
+      try { const t = isApp(p) ? await getApp(p, c, id) : await src.fetchPage(id); pages.push({ id, title: t.title, summary: t.summary || '', extra: isApp(p) ? String(t.screenshots ?? '') : (t.h1[0] || ''), body: isApp(p) ? words(t.description).length : null }); } catch { failed.push(id); }
+    });
+    return { pages, failed };
+  }
+
+  async function askAll (p, cfg, engines, emit = () => {}) {
+    const prompts = p.ai?.prompts || []; if (!prompts.length) throw new Error('Add at least one question first.');
+    const jobs = engines.flatMap((engine) => prompts.map((prompt) => ({ engine, prompt }))); const out = []; let done = 0; const bad = new Map();
+    await pool(jobs, 4, async ({ engine, prompt }) => {
+      if (!bad.has(engine)) {
+        try { const r = { date: today(), engine, prompt, ...AI.readAnswer(p, await src.askAi[engine](prompt, cfg)) }; out.push(r); emit({ type: 'answer', run: r }); } catch (e) { emit({ type: 'warning', message: `${prompt} (${AI.ENGINES[engine]}): ${e.message}` }); if (/rejected|limit/.test(e.message)) bad.set(engine, 1); }
+      }
+      emit({ type: 'progress', stage: 'Asking assistants', done: ++done, total: jobs.length });
+    });
+    return out;
+  }
+  async function readiness (p, cfg) {
+    if (!p.target) throw new Error('Add your site or app to this project first.');
+    if (isApp(p)) return AI.appReadiness(await target(p, ctx(p, cfg)));
+    const r = await src.crawl(p.target, 12); return AI.siteReadiness(r.pages, r.files.robots.text);
+  }
+
+  /** Compares the same keywords across countries, to find where the project can grow. */
+  async function markets (p, cfg, countries, terms, emit = () => {}) {
+    if (!isApp(p) && !cfg.serperKey) throw new Error('Comparing Google by country needs a Serper key. Add one in Data sources.');
+    const c = ctx(p, cfg); let mine = null; try { mine = await target(p, c); } catch { /* chance is left empty */ }
+    const cells = []; let done = 0; const jobs = countries.flatMap((country) => terms.map((term) => ({ country, term })));
+    await pool(jobs, 3, async ({ country, term }) => {
+      const cell = { country, term, rank: null, difficulty: null, chance: null };
+      try {
+        const r = await findRank(p, { ...c, country }, term); cell.rank = r.rank; cell.checked = r.checked;
+        // Install counts are worldwide, so details already read for the home market are reused.
+        if (isApp(p)) { const apps = await enrich(p, c, r.apps, 10); cell.difficulty = S.asoDifficulty(apps, term, p.platform); cell.chance = S.chanceScore(mine, apps, term, p.platform, r.rank); cell.top = r.apps[0]?.title; } else { cell.difficulty = S.seoDifficulty(r.results, term); cell.top = r.results[0]?.domain; }
+      } catch (e) { cell.error = e.message; }
+      cells.push(cell); emit({ type: 'progress', stage: 'Comparing countries', done: ++done, total: jobs.length });
+    });
+    const rows = countries.map((country) => {
+      const l = cells.filter((x) => x.country === country); const ok = l.filter((x) => !x.error); const win = ok.map((x) => x.chance ?? (x.difficulty == null ? null : 100 - x.difficulty)).filter((x) => x != null);
+      return { country, score: win.length ? Math.round(win.reduce((a, b) => a + b, 0) / win.length) : null, ranked: ok.filter((x) => x.rank).length, top10: ok.filter((x) => x.rank && x.rank <= 10).length, cells: l };
+    }).sort((a, b) => (b.score ?? -1) - (a.score ?? -1));
+    return { date: today(), terms, rows, errors: [...new Set(cells.map((x) => x.error).filter(Boolean))].slice(0, 3) };
+  }
+
+  /** A writing brief for one page. Built from what ranks and what people ask, with no AI writing. */
+  async function brief (p, cfg, term) {
+    if (isApp(p)) throw new Error('Briefs are for website projects.');
+    const c = ctx(p, cfg); const notes = []; let r = { results: [], questions: [], related: [] };
+    if (c.serperKey) { try { r = await findRank(p, c, term); } catch (e) { notes.push(e.message); } } else notes.push('Made without Google results. Connect Serper to add competing pages and their topics.');
+    const rivals = r.results.filter((x) => !isMine(p, x) && !S.isGiant(x.domain)).slice(0, 5);
+    const pages = (await Promise.allSettled(rivals.map((x) => src.fetchPage(x.url)))).filter((x) => x.status === 'fulfilled' && x.value.wordCount > 150).map((x) => x.value);
+    const asked = new Set(r.questions);
+    for (const q of ['how', 'what', 'is', 'can', 'why']) { try { (await src.googleSuggest(`${q} ${term}`, c)).filter((s) => coverage(s, term) >= 0.99 && words(s).length >= 4).slice(0, 2).forEach((s) => asked.add(s[0].toUpperCase() + s.slice(1) + '?')); } catch { /* optional */ } }
+    const k = p.keywords.find((x) => x.term === term) || { term, top: [] }; const cl = clusters(p).find((x) => x.terms.includes(term));
+    const also = (cl?.terms || []).filter((t) => t !== term).slice(0, 10);
+    const heads = phrases(pages.map((x) => `${x.h1.join('. ')}. ${x.headings.join('. ')}`), 2, 25).filter((x) => !hasPhrase(term, x.term)).slice(0, 12);
+    const counts = pages.map((x) => x.wordCount).sort((a, b) => a - b); const mid = counts[Math.floor(counts.length / 2)];
+    const links = (p.crawl?.pages || []).filter((x) => x.title && coverage(x.title, term) >= 0.5 && x.url !== r.url).slice(0, 5);
+    const type = cl?.page || 'Landing page'; const T = P.titleCase(term); const li = (l) => l.map((x) => `- ${x}`).join('\n');
+    const md = [`# Content brief: ${term}`, `**Page type:** ${type}  \n**Address:** /${term.replace(/ /g, '-')}  \n**Market:** ${p.country.toUpperCase()}, ${p.lang}${r.rank ? `  \n**You rank:** #${r.rank} with ${r.url}. Improve that page instead of making a new one.` : ''}`,
+      `## Title and description\n- Title, under 60 characters: ${T} | ${P.brandOf((await target(p, c).catch(() => null))?.title) || domainOf(p.target || '') || p.name}\n- H1: ${T}\n- Description, 120–155 characters: the keyword, one clear benefit, one reason to click`,
+      `## Start with the answer\nAnswer “${term}” in the first 40–60 words, before any introduction. Readers get it faster, and assistants can quote it.`,
+      also.length && `## Also cover these searches\n${li(also)}`, asked.size && `## Questions to answer\nUse the relevant ones as H2 or H3 headings.\n\n${li([...asked].slice(0, 10))}`,
+      heads.length && `## Topics the ranking pages share\n${li(heads.map((x) => `${x.term} (${x.count} of ${pages.length} pages)`))}`,
+      `## Add something they don't have\nChoose at least one: your own data, a real example or screenshot, a tested comparison, a quote from someone who does this work, or a free tool. Without it, this page only repeats what already ranks.`,
+      mid && `## Length\nThe ranking pages that could be read have about ${mid.toLocaleString('en-US')} words. Use that as a guide, not a target.`,
+      links.length && `## Link to it from these pages\n${li(links.map((x) => `${x.title}: ${x.url}`))}`, rivals.length && `## Pages to beat\n${li(rivals.map((x) => `[${x.title}](${x.url})`))}`,
+      `## Before you publish\n- [ ] The author is named and knows the subject\n- [ ] Facts have sources and an honest updated date\n- [ ] Two or more of your pages link here\n- [ ] The text is in the HTML without JavaScript`].filter(Boolean).join('\n\n');
+    return { markdown: md + '\n', notes, kw: k.term };
+  }
+
+  async function checkLinks (p, urls, emit = () => {}) {
+    if (!p.target) throw new Error('Add your site to this project first.');
+    const out = []; let done = 0;
+    await pool(urls, 3, async (url) => {
+      let r; try { r = { url, ...L.checkLink(await src.fetchPage(url), p.target, brands(p)) }; } catch (e) { r = { url, state: 'error', error: e.message }; }
+      out.push({ ...r, date: today() }); emit({ type: 'progress', stage: 'Checking links', done: ++done, total: urls.length });
+    });
+    return out;
+  }
+  /** Finds pages that could link to you: lists and comparisons in your topic. */
+  async function prospects (p, cfg, emit = () => {}) {
+    const c = ctx(p, cfg); if (!c.serperKey) throw new Error('Finding link opportunities needs a Serper key. Add one in Data sources.');
+    if (!p.target) throw new Error('Add your site to this project first.');
+    const rivals = p.competitors || []; const top = clusters(p).slice(0, 3).map((x) => x.name);
+    const qs = [...rivals.slice(0, 3).map((r) => `${r.split('.')[0]} alternatives`), ...top.flatMap((t) => [`best ${t.replace(/^best /, '')}`, `${t} list`]), `"${brands(p)[0]}" -site:${domainOf(p.target)}`].slice(0, 8);
+    if (qs.length < 2) throw new Error('Research some keywords or follow a competitor first, so there is something to search for.');
+    const seen = new Map(); let done = 0;
+    await pool(qs, 2, async (q) => { try { (await src.webSearch(q, c)).results.forEach((x) => { if (!sameSite(x.url, p.target) && !seen.has(x.url)) seen.set(x.url, x); }); } catch (e) { emit({ type: 'warning', message: e.message }); } emit({ type: 'progress', stage: 'Searching for pages', done: ++done, total: qs.length }); });
+    const list = [...seen.values()].filter((x) => !/youtube|reddit|quora|facebook|instagram|tiktok|x\.com|twitter|play\.google|apps\.apple/.test(x.domain)).slice(0, 50); const out = []; done = 0;
+    await pool(list, 4, async (x) => { try { const r = L.prospect(await src.fetchPage(x.url), x, p, brands(p), rivals); if (r) out.push(r); } catch { /* unreadable pages are skipped */ } emit({ type: 'progress', stage: 'Reading pages', done: ++done, total: list.length }); });
+    return { date: today(), read: list.length, rows: out.sort((a, b) => b.score - a.score).slice(0, 60) };
+  }
+  async function backlinkGap (p, cfg, emit = () => {}) {
+    if (!cfg.dfsLogin || !cfg.dfsPassword) throw new Error('The link gap needs a DataForSEO login. Add one in Data sources.');
+    if (!p.target) throw new Error('Add your site to this project first.');
+    const rivals = (p.competitors || []).slice(0, 3); if (!rivals.length) throw new Error('Follow at least one competitor first.');
+    const got = []; let done = 0;
+    for (const d of [domainOf(p.target), ...rivals]) { got.push({ id: d, ...(await src.referringDomains(d, cfg)) }); emit({ type: 'progress', stage: 'Reading link data', done: ++done, total: rivals.length + 1 }); }
+    const [me, ...them] = got;
+    return { date: today(), totals: got.map((x) => ({ id: x.id, total: x.total })), mine: me.rows.slice(0, 200), rows: L.linkGap(me.rows, them) };
+  }
+
   async function reviews (p, cfg, id) {
     if (!id) throw new Error('Add your app to this project first.');
     const c = ctx(p, cfg);
@@ -208,7 +317,7 @@ export function createEngine (src) {
     if (!isApp(p) && !c.serperKey) throw new Error('Google rank tracking needs a Serper key. Add one in Settings.');
     await pool(terms, 2, async (term) => {
       let r;
-      try { const x = await findRank(p, c, term, 3); r = { term, date: today(), rank: x.rank, checked: x.checked }; } catch (e) { r = { term, error: e.message }; }
+      try { const x = await findRank(p, c, term, 3); r = { term, date: today(), rank: x.rank, checked: x.checked, top: hits(p, x.apps || x.results) }; } catch (e) { r = { term, error: e.message }; }
       out.push(r); emit({ type: 'rank', ...r });
       emit({ type: 'progress', stage: 'Checking ranks', done: ++done, total: terms.length });
     });
@@ -244,5 +353,5 @@ export function createEngine (src) {
     if (isApp(p)) return { ...P.appAudit(t, p.platform, best), title: t.title, url: t.url };
     return { ...P.siteAudit(t, await src.fetchSiteFiles(p.target)), title: t.title, url: t.url };
   }
-  return { research, checkRanks, plan, audit, seeds, crawlSite, contentGap, reviews, target: (p, cfg) => target(p, ctx(p, cfg)) };
+  return { research, checkRanks, plan, audit, seeds, crawlSite, contentGap, reviews, watch, askAll, readiness, markets, brief, checkLinks, prospects, backlinkGap, target: (p, cfg) => target(p, ctx(p, cfg)) };
 }

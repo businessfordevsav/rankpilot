@@ -1,5 +1,6 @@
 // Everything that can be worked out from saved data, with no new requests.
 import { ctr, isGiant } from './score.js';
+import { aiInsights, promptIdeas, trackedNames } from './ai.js';
 import { keyWords, stem, words, norm, sameSite } from './text.js';
 
 const isApp = (p) => p.platform !== 'web';
@@ -146,10 +147,10 @@ export function nextMoves (p, cl, gp, gsc) {
 }
 
 export function insights (p) {
-  const cl = clusters(p); const gp = gaps(p); const gsc = p.gsc ? { ...gscInsights(p.gsc.rows), imported: p.gsc.imported } : null;
+  const ai = aiInsights(p); const cl = clusters(p); const gp = gaps(p); const gsc = p.gsc ? { ...gscInsights(p.gsc.rows), imported: p.gsc.imported } : null;
   const r = p.keywords.filter((k) => k.checked);
   return {
-    clusters: cl, competitors: competitors(p), gaps: gp, gsc, visibility: visibilityNow(p), series: visibilitySeries(p), moves: nextMoves(p, cl, gp, gsc),
+    ai, aiIdeas: promptIdeas(p), aiBrand: trackedNames(p).own[0], clusters: cl, competitors: competitors(p), gaps: gp, gsc, visibility: visibilityNow(p), series: visibilitySeries(p), moves: nextMoves(p, cl, gp, gsc),
     buckets: { top3: r.filter((k) => k.rank && k.rank <= 3).length, top10: r.filter((k) => k.rank > 3 && k.rank <= 10).length, top50: r.filter((k) => k.rank > 10).length, out: r.filter((k) => !k.rank).length }
   };
 }

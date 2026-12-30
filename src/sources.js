@@ -2,8 +2,9 @@
 import gplay from 'google-play-scraper';
 import * as cheerio from 'cheerio';
 import { domainOf, sameSite } from './text.js';
+import { blocksEverything } from './robots.js';
 
-const GAP = { google: 120, play: 220, apple: 3100, serper: 60, site: 120, volume: 5000 }; // Apple allows about 20 calls a minute
+const GAP = { google: 120, play: 220, apple: 3100, serper: 60, site: 120, volume: 5000, backlinks: 300, gemini: 4500, perplexity: 1300 }; // Apple allows about 20 calls a minute
 const TTL = 60 * 60 * 1000;
 const cache = new Map();
 const tails = {};
@@ -114,7 +115,7 @@ export function webSearch (term, { country, lang, serperKey, page = 1 }) {
 export const cleanUrl = (u) => { const x = new URL(u); x.hash = ''; for (const k of [...x.searchParams.keys()]) if (/^(utm_|gclid|fbclid|ref$)/.test(k)) x.searchParams.delete(k); return x.href.replace(/\/$/, ''); };
 
 export function parsePage (html, url, status = 200) {
-  const $ = cheerio.load(html);
+  const $ = cheerio.load(html); const host = domainOf(url);
   const attr = (sel, a) => $(sel).first().attr(a)?.trim() || '';
   const title = $('head title').first().text().trim();
   const summary = attr('meta[name="description" i]', 'content');
@@ -129,12 +130,15 @@ export function parsePage (html, url, status = 200) {
   const canonical = attr('link[rel="canonical"]', 'href');
   const lang = attr('html', 'lang'); const viewport = !!$('meta[name="viewport"]').length;
   const og = !!$('meta[property="og:title"]').length && !!$('meta[property="og:image"]').length;
+  const ld = $('script[type="application/ld+json"]').text();
+  const dated = /"date(Modified|Published)"/.test(ld) || !!$('meta[property="article:modified_time"],meta[property="article:published_time"],time[datetime]').length;
+  const about = /"(Organization|SoftwareApplication|MobileApplication|WebApplication|Product|LocalBusiness|Corporation|OnlineBusiness)"/.test(ld);
+  const out = $('a[href]').map((_, el) => { try { const u = new URL($(el).attr('href'), url); return /^https?:$/.test(u.protocol) && domainOf(u.href) !== host ? { url: u.href, rel: $(el).attr('rel') || '', text: $(el).text().replace(/\s+/g, ' ').trim() || $(el).find('img').attr('alt') || '' } : null; } catch { return null; } }).get().slice(0, 1500);
   $('script,style,noscript,template,svg').remove();
   // Separate block elements so words in neighbouring tags don't fuse together.
   $('h1,h2,h3,h4,p,li,div,section,td,br,a,button').append(' ');
   const text = (sel) => $(sel).map((_, el) => $(el).text().replace(/\s+/g, ' ').trim()).get().filter(Boolean);
   const imgs = $('img');
-  const host = domainOf(url);
   const links = [...new Set($('a[href]').map((_, el) => {
     try { const u = new URL($(el).attr('href'), url); return /^https?:$/.test(u.protocol) && domainOf(u.href) === host ? cleanUrl(u.href) : null; } catch { return null; }
   }).get().filter(Boolean))];
@@ -143,7 +147,8 @@ export function parsePage (html, url, status = 200) {
     url, status, title, summary, h1: text('h1'), headings: text('h2,h3'), description: body,
     wordCount: body ? body.split(' ').length : 0, canonical, noindex: /noindex/i.test(robotsMeta), lang, viewport, og,
     schema: [...new Set(schema)], images: imgs.length, imagesNoAlt: imgs.filter((_, el) => $(el).attr('alt') === undefined).length,
-    internalLinks: links.length, links
+    internalLinks: links.length, links, out, dated, about, snippetBlocked: /nosnippet|max-snippet:\s*0\b/i.test(robotsMeta),
+    questions: text('h2,h3,h4,summary,dt').filter((h) => /\?\s*$/.test(h) || /^(how|what|why|when|where|who|which|can|does|is|are|do)\b/i.test(h)).length
   };
 }
 export function fetchPage (url) {
@@ -174,22 +179,7 @@ export async function fetchSiteFiles (url) {
   const ok = /<(urlset|sitemapindex)/i.test(first.text);
   return { robots, sitemap: { ok, missing: !ok && (!!first.missing || first.ok) }, urls: urls.slice(0, 5000), blocksAll: blocksEverything(robots.text) };
 }
-/** True when robots.txt blocks the whole site for Google or for everyone. */
-export function blocksEverything (txt) {
-  const groups = []; let g = null; let inAgents = false;
-  for (const raw of txt.split('\n')) {
-    const m = raw.replace(/#.*/, '').match(/^\s*(user-agent|disallow|allow)\s*:\s*(.*?)\s*$/i);
-    if (!m) continue;
-    const k = m[1].toLowerCase();
-    if (k === 'user-agent') {
-      if (!inAgents) { g = { agents: [], rules: [] }; groups.push(g); }
-      g.agents.push(m[2].toLowerCase()); inAgents = true;
-    } else { inAgents = false; g?.rules.push([k, m[2]]); }
-  }
-  const pick = groups.filter((x) => x.agents.includes('googlebot'));
-  const rules = (pick.length ? pick : groups.filter((x) => x.agents.includes('*'))).flatMap((x) => x.rules);
-  return rules.some(([k, v]) => k === 'disallow' && (v === '/' || v === '/*')) && !rules.some(([k, v]) => k === 'allow' && v === '/');
-}
+export { blocksEverything };
 
 const review = (r) => ({ score: r.score, text: String(r.text || '').slice(0, 1500), date: r.date || null });
 export function playReviews (id, { country, lang }) {
@@ -281,4 +271,48 @@ export function robotsRules (txt) {
     if (m[1].toLowerCase() === 'user-agent') { on = (agents && on) || m[2] === '*'; agents = true; } else { agents = false; if (on && m[2] && !/[*$]/.test(m[2])) out.push(m[2]); }
   }
   return out;
+}
+
+async function dfs (path, body, c) {
+  let d;
+  try {
+    d = await (await get(`https://api.dataforseo.com/v3/${path}`, { method: 'POST', signal: AbortSignal.timeout(60000), headers: { authorization: 'Basic ' + Buffer.from(`${c.dfsLogin}:${c.dfsPassword}`).toString('base64'), 'content-type': 'application/json' }, body: JSON.stringify([body]) })).json();
+  } catch (e) {
+    if (e.status === 401) throw new Error('DataForSEO rejected the login. Use the API login and password from its dashboard.');
+    if (e.status === 402) throw new Error('Your DataForSEO balance is empty.');
+    throw e;
+  }
+  const t = d.tasks?.[0]; if (!t || t.status_code !== 20000) throw new Error(`DataForSEO: ${t?.status_message || d.status_message || 'no answer'}`);
+  return t.result?.[0] || {};
+}
+/** Sites that link to a domain, strongest first. One paid request. */
+export function referringDomains (domain, c) {
+  return cached(`rd|${domain}`, 'backlinks', async () => {
+    const r = await dfs('backlinks/referring_domains/live', { target: domainOf(domain), limit: 1000, order_by: ['rank,desc'], backlinks_status_type: 'live' }, c);
+    return { total: r.total_count ?? r.items?.length ?? 0, rows: (r.items || []).map((x) => ({ domain: String(x.domain).replace(/^www\./, ''), rank: x.rank ?? 0, links: x.backlinks ?? 0, spam: x.backlinks_spam_score ?? null })) };
+  });
+}
+
+const explain = (name) => (e) => {
+  if (e.status === 400 || e.status === 401 || e.status === 403) throw new Error(`${name} rejected the request. Check the API key${name === 'Gemini' ? ', and that billing is on, because Google Search grounding needs a paid project' : ''}.`);
+  if (e.status === 429) throw new Error(`${name} says you reached its limit. Try again later.`);
+  throw e;
+};
+/** Asks an AI assistant that searches the web. Answers are never cached: they change from one ask to the next. */
+export const askAi = {
+  gemini: (q, c) => queued('gemini', async () => {
+    const d = await (await get(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(c.geminiModel || 'gemini-flash-latest')}:generateContent`, { method: 'POST', signal: AbortSignal.timeout(90000), headers: { 'x-goog-api-key': c.geminiKey, 'content-type': 'application/json' }, body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: q }] }], tools: [{ google_search: {} }] }) }).catch(explain('Gemini'))).json();
+    return readGemini(d);
+  }),
+  perplexity: (q, c) => queued('perplexity', async () => {
+    const d = await (await get('https://api.perplexity.ai/chat/completions', { method: 'POST', signal: AbortSignal.timeout(90000), headers: { authorization: `Bearer ${c.perplexityKey}`, 'content-type': 'application/json' }, body: JSON.stringify({ model: 'sonar', messages: [{ role: 'user', content: q }] }) }).catch(explain('Perplexity'))).json();
+    const text = d.choices?.[0]?.message?.content; if (!text) throw new Error('Perplexity sent no answer');
+    return { text, sources: d.search_results?.map((x) => x.url) || d.citations || [] };
+  })
+};
+export function readGemini (d) {
+  const x = d.candidates?.[0]; const text = (x?.content?.parts || []).filter((p) => !p.thought).map((p) => p.text || '').join('');
+  if (!text) throw new Error('Gemini sent no answer');
+  // Gemini hides source addresses behind redirects; the title holds the site's domain.
+  return { text, sources: (x.groundingMetadata?.groundingChunks || []).map((g) => (/^[\w-]+(\.[\w-]+)+$/.test(g.web?.title || '') ? `https://${g.web.title}` : g.web?.uri)).filter(Boolean) };
 }

@@ -6,14 +6,17 @@ import { createEngine } from './engine.js';
 import { createStore } from './store.js';
 import { insights, parseGsc } from './insights.js';
 import { today } from './engine.js';
+import { runChecks } from './checks.js';
+import { readAnswer } from './ai.js';
+import { parseLinks, uniqueUrls } from './links.js';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 
 export function createServer ({ store, engine }) {
-  const FILES = { '/': ['index.html', 'text/html'], '/app.css': ['app.css', 'text/css'], '/app.js': ['app.js', 'text/javascript'] };
+  const FILES = { '/': ['index.html', 'text/html'], '/app.css': ['app.css', 'text/css'], '/app.js': ['app.js', 'text/javascript'], '/geist.woff2': ['geist.woff2', 'font/woff2'] };
   // Search Console rows and page lists stay on the server; the screens get the results.
-  const view = (p) => { const { gsc, ...rest } = p; return { ...rest, insights: insights(p) }; };
-  const flags = () => { const c = store.config(); return { hasSerper: !!c.serperKey, hasVolume: !!(c.dfsLogin && c.dfsPassword) }; };
+  const view = (p) => { const { gsc, seen, ...rest } = p; if (rest.ai) rest.ai = { ...rest.ai, runs: undefined }; return { ...rest, insights: insights(p) }; };
+  const flags = () => { const c = store.config(); return { hasSerper: !!c.serperKey, hasVolume: !!(c.dfsLogin && c.dfsPassword), engines: ['gemini', 'perplexity'].filter((e) => c[e + 'Key']) }; };
   const json = (res, code, data) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(data)); };
   const body = async (req, max) => {
     let s = '';
@@ -36,7 +39,7 @@ export function createServer ({ store, engine }) {
   const runDue = async () => {
     for (const p of store.projects().filter((x) => x.auto && x.autoRun !== today())) {
       const terms = p.keywords.filter((k) => k.tracked).map((k) => k.term); if (!terms.length || busy.has(p.id)) continue;
-      try { await exclusive(p.id, async () => { const r = await engine.checkRanks(p, store.config(), terms); store.addRanks(p.id, r); if (r.some((x) => !x.error)) store.update(p.id, { autoRun: today() }); }); } catch (e) { console.error(`${p.name}: ${e.message}`); }
+      try { await exclusive(p.id, async () => { const r = await runChecks(store, engine, p.id); if (r.some((x) => !x.error)) store.update(p.id, { autoRun: today() }); }); } catch (e) { console.error(`${p.name}: ${e.message}`); }
     }
   };
   const server = http.createServer(async (req, res) => {
@@ -47,13 +50,13 @@ export function createServer ({ store, engine }) {
       if (req.headers.origin && req.headers.origin !== `http://${req.headers.host}`) return json(res, 403, { error: 'Forbidden' });
       const { pathname } = new URL(req.url, 'http://localhost');
       if (req.method === 'GET' && FILES[pathname]) {
-        res.writeHead(200, { 'content-type': FILES[pathname][1] + '; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
+        res.writeHead(200, { 'content-type': FILES[pathname][1] + (/^text/.test(FILES[pathname][1]) ? '; charset=utf-8' : ''), 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
         return res.end(fs.readFileSync(`${root}public/${FILES[pathname][0]}`));
       }
       if (req.method === 'GET' && pathname === '/api/state') return json(res, 200, { projects: store.projects().map(view), ...flags() });
       if (req.method !== 'POST') return json(res, 404, { error: 'Not found' });
       if (!/^application\/json/.test(req.headers['content-type'] || '')) return json(res, 415, { error: 'JSON only' });
-      const b = await body(req, /\/gsc$/.test(pathname) ? 8e6 : 2e5);
+      const b = await body(req, /\/(gsc|links)$/.test(pathname) ? 8e6 : 2e5);
       if (pathname === '/api/settings') { store.setKeys(b); return json(res, 200, flags()); }
       if (pathname === '/api/projects') return json(res, 200, view(store.create(b)));
       const m = pathname.match(/^\/api\/projects\/([\w-]+)\/(\w+)$/);
@@ -69,6 +72,34 @@ export function createServer ({ store, engine }) {
           const rows = parseGsc(b.csv); if (!rows.length) return json(res, 400, { error: 'No queries found. Choose Queries.csv from the Search Console export.' });
           return json(res, 200, view(store.update(id, { gsc: { rows, imported: today() } })));
         }
+        case 'task': return json(res, 200, view(store.task(id, { ...b, date: today() })));
+        case 'aiset': return json(res, 200, view(store.update(id, { ai: { brand: b.brand, prompts: b.prompts } })));
+        case 'aipaste': {
+          const text = String(b.text || '').trim(); if (text.length < 20 || !String(b.prompt || '').trim()) return json(res, 400, { error: 'Enter the question and paste the full answer' });
+          return json(res, 200, view(store.update(id, { ai: { runs: [{ date: today(), engine: 'pasted', prompt: String(b.prompt).trim().slice(0, 300), ...readAnswer(p, { text }) }] } })));
+        }
+        case 'ask': return stream(res, (emit) => exclusive(id, async () => {
+          const engines = ['gemini', 'perplexity'].filter((e) => cfg[e + 'Key']); if (!engines.length) throw new Error('Connect Gemini or Perplexity in Data sources, or paste an answer.');
+          const runs = await engine.askAll(p, cfg, engines, emit); if (runs.length) store.update(id, { ai: { runs } });
+        }));
+        case 'ready': return json(res, 200, await engine.readiness(p, cfg));
+        case 'markets': {
+          const cc = [b.countries].flat().filter((x) => /^[a-z]{2}$/.test(x)).slice(0, 15); const terms = [b.terms].flat().map(String).filter(Boolean).slice(0, 10);
+          if (!cc.length || !terms.length) return json(res, 400, { error: 'Choose at least one country and one keyword' });
+          return stream(res, (emit) => exclusive(id, async () => { store.update(id, { markets: await engine.markets(p, cfg, cc, terms, emit) }); }));
+        }
+        case 'brief': return json(res, 200, await engine.brief(p, cfg, term));
+        case 'links': {
+          const rows = parseLinks(b.csv, p.target); if (!rows.length) return json(res, 400, { error: 'No linking sites found in that file.' });
+          return json(res, 200, view(store.update(id, { links: { rows, imported: today() } })));
+        }
+        case 'checklinks': {
+          const urls = uniqueUrls([b.urls || (p.links?.checks || []).map((x) => x.url)].flat()).slice(0, 200); if (!urls.length) return json(res, 400, { error: 'Add at least one page address' });
+          return stream(res, (emit) => exclusive(id, async () => { const got = await engine.checkLinks(p, urls, emit); const now = new Set(got.map((x) => x.url)); store.update(id, { links: { checks: [...got, ...(store.get(id).links?.checks || []).filter((x) => !now.has(x.url))].slice(0, 300) } }); }));
+        }
+        case 'droplink': return json(res, 200, view(store.update(id, { links: { checks: (p.links?.checks || []).filter((x) => x.url !== b.url) } })));
+        case 'prospects': return stream(res, (emit) => exclusive(id, async () => { store.update(id, { links: { prospects: await engine.prospects(p, cfg, emit) } }); }));
+        case 'linkgap': return stream(res, (emit) => exclusive(id, async () => { store.update(id, { links: { gap: await engine.backlinkGap(p, cfg, emit) } }); }));
         case 'seeds': return json(res, 200, await engine.seeds(p, cfg));
         case 'reviews': return json(res, 200, await engine.reviews(p, cfg, String(b.id || p.target)));
         case 'crawl': return stream(res, (emit) => exclusive(id, async () => { store.update(id, { crawl: await engine.crawlSite(p, cfg, Math.min(Math.max(+b.max || 50, 5), 300), emit) }); }));
@@ -88,7 +119,7 @@ export function createServer ({ store, engine }) {
         case 'ranks': {
           const terms = p.keywords.filter((k) => k.tracked).map((k) => k.term);
           if (!terms.length) return json(res, 400, { error: 'Star at least one keyword to track it' });
-          return stream(res, (emit) => exclusive(id, async () => { store.addRanks(id, await engine.checkRanks(p, cfg, terms, emit)); }));
+          return stream(res, (emit) => exclusive(id, async () => { await runChecks(store, engine, id, emit); }));
         }
         default: return json(res, 404, { error: 'Not found' });
       }

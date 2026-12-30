@@ -138,3 +138,51 @@ test('an empty Apple review feed is an error after retries, never "0 reviews"', 
     assert.deepEqual((await appleReviews('1', { country: 'us' })).map((r) => r.score), [2]);
   } finally { globalThis.fetch = real; }
 });
+test('tasks remember the rank when finished and refuse duplicates', () => {
+  const a = createStore(tmp()); const p = a.create({ platform: 'play', target: 'com.a.b' }); a.track(p.id, 'chat', true); a.addRanks(p.id, [{ term: 'chat', date: '2027-01-01', rank: 9, checked: 50 }]);
+  const add = { term: 'chat', title: 'Fix title', impact: 'high' }; a.task(p.id, { add, date: '2027-01-01' }); const t = a.task(p.id, { add, date: '2027-01-02' }).tasks; assert.equal(t.length, 1);
+  a.task(p.id, { id: t[0].id, done: true, date: '2027-01-03' }); a.addRanks(p.id, [{ term: 'chat', date: '2027-02-01', rank: 4, checked: 50 }]);
+  const x = a.get(p.id).tasks[0]; assert.equal(x.rankBefore, 9); assert.equal(x.done, '2027-01-03'); assert.throws(() => a.task(p.id, { add: {} }), /Enter a task/);
+});
+import * as A from '../src/ai.js'; import * as Lk from '../src/links.js'; import { rankEvents } from '../src/store.js'; import { createMcp } from '../src/mcp.js'; import { readGemini } from '../src/sources.js';
+const web = (o) => proj({ name: 'Tiny Steps', platform: 'web', target: 'me.com', competitors: ['rival.com'], ai: { brand: 'Tiny Steps', prompts: ['Best habit app?', 'alternatives to rival?'], runs: [] }, ...o });
+test('AI answers: mentions, order, citations, other names', () => {
+  const r = A.readAnswer(web(), { text: 'I like **Rival** first.\n\n- **Tiny Steps**: gentle\n- **Habitica**: a game', sources: ['https://www.me.com/x', 'https://reddit.com/r/1'] });
+  assert.ok(r.mentioned && r.cited); assert.equal(r.position, 2); assert.deepEqual(r.rivals, ['rival.com']); assert.deepEqual(r.names, ['Rival', 'Tiny Steps', 'Habitica']); assert.ok(r.sources.includes('reddit.com'));
+  assert.equal(A.readAnswer(web(), { text: 'Take tiny stepsons along with you today' }).mentioned, false);
+});
+test('AI run keeps good answers when one assistant fails, and shares are per latest answer', async () => {
+  const p = web(); const msgs = []; const runs = await E.askAll(p, {}, ['gemini', 'perplexity'], (x) => x.type === 'warning' && msgs.push(x.message));
+  assert.equal(runs.length, 2); assert.ok(msgs.length >= 1); p.ai.runs = runs; const i = A.aiInsights(p); assert.equal(i.share, 50); assert.equal(i.rivals[0].share, 100);
+  const g = readGemini({ candidates: [{ content: { parts: [{ text: 'hmm', thought: true }, { text: 'Hi' }] }, groundingMetadata: { groundingChunks: [{ web: { uri: 'https://vertexaisearch.cloud.google.com/z', title: 'example.com' } }] } }] }); assert.deepEqual(g, { text: 'Hi', sources: ['https://example.com'] });
+});
+test('AI readiness: per-crawler robots rules and store listing questions', async () => {
+  const r = await E.readiness(web(), {}); assert.equal(r.checks.find((x) => /^OAI/.test(x.title)).ok, false); assert.equal(r.checks.find((x) => /^Googlebot/.test(x.title)).ok, true);
+  assert.ok(!blocksEverything('User-agent: GPTBot\nDisallow: /', 'OAI-SearchBot'));
+  const a = A.appReadiness({ title: 'X', summary: '', description: 'Free, no account needed.' }); assert.equal(a.checks.find((x) => x.title === 'Is it free?').ok, true); assert.equal(a.checks.find((x) => x.title === 'How is it different?').ok, false);
+});
+test('backlinks: exports from several tools, live link check, prospects, gap', async () => {
+  assert.deepEqual(Lk.parseLinks('Site,Linking pages,Target pages\nexample.org,"1,200",3\nwww.me.com,9,1\n', 'me.com'), [{ domain: 'example.org', pages: 1200, url: null }]);
+  assert.equal(Lk.parseLinks('"Referring page title"\t"Referring page URL"\t"Anchor"\n"A, b"\thttps://x.io/p\thi\n"C"\thttps://x.io/q\thi', 'me.com')[0].pages, 2);
+  const pg = (h) => parsePage(`<body>${h}</body>`, 'https://list.com/best');
+  assert.equal(Lk.checkLink(pg('<a href="https://me.com" rel="nofollow">Me</a>'), 'me.com').state, 'nofollow'); assert.equal(Lk.checkLink(pg('<a href="https://www.me.com/x">Me</a>'), 'me.com').state, 'follow'); assert.equal(Lk.checkLink(pg('We like Tiny Steps'), 'me.com', ['Tiny Steps']).state, 'mention');
+  assert.match(Lk.prospect(pg('<a href="https://rival.com">R</a>'), { title: 'Best apps' }, web(), ['Tiny Steps'], ['rival.com']).why, /rival\.com but not you/); assert.equal(Lk.prospect(pg('<a href="https://me.com">M</a> rival'), { title: 'Best' }, web(), [], ['rival.com']), null);
+  assert.deepEqual((await E.backlinkGap(web(), { dfsLogin: 'a', dfsPassword: 'b' })).rows.map((x) => x.domain), ['good.com']);
+});
+test('alerts: drops, gains, new rivals, and no false drop from a shallower check', () => {
+  const k = { term: 'x', history: [{ rank: 14, checked: 30 }], top: [{ id: 'a' }, { id: 'b' }, { id: 'c' }] };
+  assert.deepEqual(rankEvents(k, { date: 'd', rank: null, checked: 10 }), []); assert.equal(rankEvents(k, { date: 'd', rank: null, checked: 30 })[0].type, 'down'); assert.equal(rankEvents(k, { date: 'd', rank: 9, checked: 10 })[0].type, 'up');
+  assert.equal(rankEvents(k, { date: 'd', rank: 14, checked: 30, top: [{ id: 'z', title: 'Z' }, { id: 'a', title: 'A' }, { id: 'b', title: 'B' }] })[0].type, 'new');
+  const s = createStore(tmp()); const p = s.create({ platform: 'play', target: 'com.a.b' }); const snap = (title) => [{ id: 'c.d', title, summary: '', extra: '5', body: 100 }];
+  s.addSnapshots(p.id, snap('Old'), 'd'); s.addSnapshots(p.id, snap('New'), 'd'); assert.match(s.get(p.id).events[0].text, /changed its title/);
+});
+test('markets and brief', async () => {
+  const m = await E.markets(proj(), {}, ['us', 'in'], ['habit tracker', 'habit builder']); assert.equal(m.rows.length, 2); assert.equal(m.rows[0].top10, 1); assert.match(m.errors[0], /429/);
+  const b = await E.brief(web({ keywords: [] }), { serperKey: 'k' }, 'habit tracker'); assert.match(b.markdown, /# Content brief: habit tracker/); assert.match(b.markdown, /How long does a habit take/); assert.ok(!/undefined|null|false/.test(b.markdown), b.markdown);
+  assert.match((await E.brief(web(), {}, 'habit tracker')).notes[0], /without Google results/);
+});
+test('Claude Code connection answers the protocol', async () => {
+  const store = createStore(tmp()); store.create({ platform: 'play', target: 'com.me.app', name: 'Tiny' }); const h = createMcp({ store, engine: E }); const call = (name, args) => h({ id: 1, method: 'tools/call', params: { name, arguments: args } });
+  assert.equal(await h({ method: 'notifications/initialized' }), null); assert.ok((await h({ id: 1, method: 'initialize', params: {} })).result.capabilities.tools); assert.equal((await h({ id: 2, method: 'tools/list' })).result.tools.length, 7);
+  assert.match((await call('get_keyword_plan', { project: 'tiny', keyword: 'habit tracker' })).result.content[0].text, /actions/); assert.ok((await call('get_overview', { project: 'nope' })).result.isError); await call('add_task', { project: 'Tiny', title: 'T' }); assert.equal(store.projects()[0].tasks.length, 1); assert.equal((await call('constructor', {})).error.code, -32602);
+});
